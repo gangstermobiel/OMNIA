@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#080b12" />
+    <meta name="description" content="OMNIA — your personal universe of knowledge." />
+    <title>OMNIA — The Universe of Knowledge</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="style.css" />
+    <script src="country-data.js" defer></script>
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar" id="sidebar">
+        <a class="brand" href="#" data-view="dashboard" aria-label="OMNIA dashboard">
+          <span class="brand-mark"><span></span><span></span><span></span><span></span></span>
+          <span class="brand-name">OMNIA<span class="brand-period">.</span></span>
+        </a>
+        <div class="workspace-label">YOUR UNIVERSE</div>
+        <nav class="main-nav" aria-label="Main navigation">
+          <button class="nav-link active" data-view="dashboard"><span class="nav-icon">⌂</span><span>Dashboard</span></button>
+          <button class="nav-link" data-view="explore"><span class="nav-icon">⌕</span><span>Explore</span><span class="nav-count">↗</span></button>
+          <button class="nav-link" data-view="graph"><span class="nav-icon graph-icon">◎</span><span>Knowledge graph</span></button>
+          <button class="nav-link" data-view="paths"><span class="nav-icon">⌁</span><span>Learning paths</span></button>
+          <button class="nav-link" data-view="skills"><span class="nav-icon">◈</span><span>My knowledge</span></button>
+          <button class="nav-link" data-view="practice"><span class="nav-icon">⟳</span><span>Practice</span></button>
+        </nav>
+        <div class="nav-divider"></div>
+        <div class="workspace-label">YOUR SPACE</div>
+        <nav class="main-nav" aria-label="Personal navigation">
+          <button class="nav-link" data-view="library"><span class="nav-icon">▤</span><span>Library</span></button>
+          <button class="nav-link" data-view="tutor"><span class="nav-icon">✳</span><span>AI tutor</span><span class="beta-tag">BETA</span></button>
+          <button class="nav-link" data-view="achievements"><span class="nav-icon">♧</span><span>Achievements</span></button>
+        </nav>
+        <div class="sidebar-bottom">
+          <div class="sidebar-streak"><span class="streak-flame">✦</span><span><b id="sidebar-streak">3 day streak</b><small>Keep the momentum</small></span><span class="streak-dots"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></div>
+          <button class="profile-button" data-view="profile">
+            <span class="avatar">A</span><span class="profile-copy"><b>Alex Morgan</b><small>Level <span id="profile-level">04</span> · Explorer</small></span><span class="profile-more">···</span>
+          </button>
+        </div>
+      </aside>
+      <main class="main-area">
+        <header class="topbar">
+          <button class="mobile-menu" id="menu-toggle" aria-label="Open navigation">☰</button>
+          <div class="breadcrumb"><span>Personal workspace</span><span class="crumb-slash">/</span><b id="breadcrumb-current">Dashboard</b></div>
+          <div class="top-actions">
+            <button class="search-trigger" id="search-trigger" aria-label="Search"><span>⌕</span><span>Search anything...</span><kbd>⌘ K</kbd></button>
+            <button class="icon-button notification-button" aria-label="Notifications">♧<i></i></button>
+            <span class="top-divider"></span>
+            <button class="top-avatar" data-view="profile" aria-label="Your profile">A</button>
+          </div>
+        </header>
+        <div class="page-content" id="page-content"></div>
+      </main>
+      <div class="search-overlay" id="search-overlay" aria-hidden="true">
+        <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search OMNIA">
+          <div class="search-input-wrap"><span class="search-large">⌕</span><input id="global-search" type="search" placeholder="Search topics, skills, lessons..." autocomplete="off" /><kbd>ESC</kbd></div>
+          <div class="search-results" id="search-results"></div>
+          <div class="search-footer"><span>↑↓ to navigate</span><span>↵ to open</span><span>Search across your universe</span></div>
+        </div>
+      </div>
+      <div class="toast-region" id="toast-region" aria-live="polite"></div>
+    </div>
+  </body>
+</html>
