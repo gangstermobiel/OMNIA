@@ -219,6 +219,7 @@ kbd { padding: 2px 4px; color: #76839a; background: #161e2b; border: 1px solid #
 .graph-node { cursor: pointer; outline: none; }.graph-node:hover .node-halo, .graph-node.selected .node-halo { opacity: .38; }.node-halo { fill: transparent; stroke-width: 1; opacity: .17; transition: opacity .2s; }.node-halo.blue { fill: #648bff; stroke: #829fff; }.node-halo.purple { fill: #a47bff; stroke: #bc9cff; }.node-halo.green { fill: #63cf92; stroke: #8be2af; }.node-halo.orange { fill: #e7a26f; stroke: #fac18d; }.node-halo.violet { fill: #ad83ff; stroke: #c5a5ff; }.node-halo.teal { fill: #42dcc5; stroke: #77efda; }
 .node-core { stroke: #d8e2ff; stroke-width: 1; }.node-core.blue { fill: #7394ff; }.node-core.purple { fill: #a97eff; }.node-core.green { fill: #79d59d; }.node-core.orange { fill: #e9aa77; }.node-core.violet { fill: #b38cff; }.node-core.teal { fill: #54deca; }
 .graph-node text { fill: #aab5c9; font: 10px var(--font); pointer-events: none; }.graph-node:hover text, .graph-node.selected text { fill: #edf2ff; }.node-learned { fill: #c3d0ff; stroke: #0d121c; stroke-width: 2; }
+.graph-empty text { fill: #b6c2d5; font: 15px var(--display); }.graph-empty text+text { fill: #7f8da3; font: 10px var(--font); }
 .graph-hint { position: absolute; bottom: 13px; left: 14px; display: flex; gap: 7px; color: #778398; font-size: 8px; pointer-events: none; }.graph-hint i { color: #4e5b70; font-style: normal; }
 .graph-zoom { position: absolute; right: 12px; bottom: 12px; display: grid; overflow: hidden; border: 1px solid #2c3749; border-radius: 5px; }.graph-zoom button { width: 28px; height: 27px; color: #a6b1c5; background: #121a27; border: 0; font-size: 15px; }.graph-zoom button+button { border-top: 1px solid #2c3749; }
 .graph-inspector { position: relative; padding: 21px 17px; background: #101621; border-left: 1px solid #252f40; }
@@ -329,6 +330,10 @@ kbd { padding: 2px 4px; color: #76839a; background: #161e2b; border: 1px solid #
   .globe-side-panel { position: static; }
 }
 @media (max-width: 650px) {
+  .page-heading>div { width: 100%; min-width: 0; }
+  .page-heading>div>p { max-width: 100%; overflow-wrap: anywhere; }
+  .globe-challenge>div { min-width: 0; }
+  .globe-challenge small { overflow-wrap: anywhere; }
   .memory-overview { grid-template-columns: 1fr; padding: 19px; }
   .memory-brain-wrap { min-height: 180px; }
   .memory-brain { width: min(100%,240px); }
