@@ -208,7 +208,7 @@ const courseCurricula = {
 };
 const localDateKey = () => { const date = new Date(); return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,"0")}-${String(date.getDate()).padStart(2,"0")}`; };
 const todayKey = localDateKey();
-const defaultState = { xp: 0, streak: 0, completed: 0, reviews: 0, notes: [], learned: [], goalMinutes: 30, todayMinutes: 0, studyMinutes: 0, completedLessons: [], completedActivities: [], lessonAttempts: {}, flagProgress: {}, challengeDate: "" };
+const defaultState = { xp: 0, streak: 0, completed: 0, reviews: 0, notes: [], learned: [], goalMinutes: 15, todayMinutes: 0, studyMinutes: 0, completedLessons: [], completedActivities: [], lessonAttempts: {}, flagProgress: {}, challengeDate: "", targetLanguage: "es", languageLevel: "A0", languageGoal: "travel", languageMode: "choice", languageXP: 0, languageStreak: 0, languageActivities: 0, languageWords: [], customLanguages: [], languageProgress: {}, languagePlacement: null, lastLanguageDate: "", languageTodayDate: localDateKey() };
 let state;
 try {
   const savedState = JSON.parse(localStorage.getItem("omnia-state") || "{}");
@@ -237,22 +237,166 @@ let flagCardRevealed = false;
 let flagGame = { targets: [], index: 0, feedback: null, pin: null };
 let globeRotation = { longitude: 15, latitude: 50 };
 let exploreFilter = "";
+let languageFilter = "";
+let selectedLanguageModule = "first-steps";
+let languageSession = null;
+let placementSession = null;
+let sentenceBuild = [];
+let sentenceTiles = [];
 let quizDone = state.challengeDate === todayKey;
 let searchIndex = 0;
 const page = document.querySelector("#page-content");
 const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+const countLabel = (count, singular, plural) => `${count} ${count === 1 ? singular : plural}`;
 const save = () => { try { localStorage.setItem("omnia-state", JSON.stringify(state)); } catch { toast("Your browser could not save this update."); } };
 if (!state.flagProgress || typeof state.flagProgress !== "object" || Array.isArray(state.flagProgress)) state.flagProgress = {};
+if (!Array.isArray(state.languageWords)) state.languageWords = [];
+if (!Array.isArray(state.customLanguages)) state.customLanguages = [];
+if (!state.languageProgress || typeof state.languageProgress !== "object" || Array.isArray(state.languageProgress)) state.languageProgress = {};
+if (!["15", "30", "45", "60"].includes(String(state.goalMinutes))) state.goalMinutes = 15;
+if (state.languageTodayDate !== localDateKey()) {
+  state.todayMinutes = 0;
+  state.languageTodayDate = localDateKey();
+}
 const iconArrow = '<span class="arrow">↗</span>';
 function toast(message) {
   const region = document.querySelector("#toast-region");
   const item = document.createElement("div"); item.className = "toast"; item.textContent = message; region.append(item);
   setTimeout(() => item.remove(), 2800);
 }
+function languageByCode(code = state.targetLanguage) {
+  return (window.OMNIA_LANGUAGES || []).find((language) => language.code === code) || state.customLanguages.find((language)=>language.code===code) || window.OMNIA_LANGUAGES?.find((language) => language.code === "es");
+}
+function languageSpeechLocale() {
+  const language = languageByCode();
+  const locales = { es:"es-ES", fr:"fr-FR", de:"de-DE", it:"it-IT", pt:"pt-PT", ja:"ja-JP", nl:"nl-NL", en:"en-US", ko:"ko-KR", zh:"zh-CN", ar:"ar-SA", ru:"ru-RU", tr:"tr-TR", pl:"pl-PL" };
+  return language?.speechLocale || locales[state.targetLanguage] || null;
+}
+function currentLanguageContent() {
+  return window.OMNIA_LANGUAGE_CONTENT?.[state.targetLanguage] || null;
+}
+function languagePhrasePool(languageCode = state.targetLanguage) {
+  const builtIn = window.OMNIA_LANGUAGE_CONTENT?.[languageCode]?.phrases || [];
+  const personal = state.languageWords.filter((word) => word.languageCode === languageCode);
+  return [...builtIn, ...personal];
+}
+function phraseProgress(phrase) {
+  return state.languageProgress[`${state.targetLanguage}:${phrase.id}`] || { correct: 0, attempts: 0, due: 0 };
+}
+function phraseIsLearned(phrase) {
+  return Number(phraseProgress(phrase).correct) >= 3;
+}
+function phraseDue(phrase) {
+  const progress = phraseProgress(phrase);
+  return Number(progress.attempts) > 0 && (Number(progress.due) || 0) <= Date.now();
+}
+function learnedPhraseCount(languageCode = state.targetLanguage) {
+  return languagePhrasePool(languageCode).filter((phrase) => Number(state.languageProgress[`${languageCode}:${phrase.id}`]?.correct) >= 3).length;
+}
+function speakPhrase(phrase) {
+  if (!("speechSynthesis" in window)) {
+    toast("Voorlezen wordt niet ondersteund in deze browser.");
+    return;
+  }
+  const locale = languageSpeechLocale();
+  if (!locale) {
+    toast("Voor deze taal is nog geen browserstem beschikbaar. Je kunt wel blijven typen en oefenen.");
+    return;
+  }
+  window.speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(phrase.target);
+  utterance.lang=locale;
+  utterance.rate = 0.82;
+  window.speechSynthesis.speak(utterance);
+}
+function normalizeLanguageAnswer(value) {
+  return String(value).toLocaleLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[¿?¡!.,;:']/g,"").replace(/\s+/g," ").trim();
+}
+function beginLanguageSession(mode = "choice", options = {}) {
+  const pool = languagePhrasePool();
+  let items = options.items || pool;
+  if (options.review) items = items.filter(phraseDue);
+  if (options.module) {
+    const module = spanishCurriculumLevels().flatMap((level)=>level.modules).find((item)=>item.id===options.module);
+    if (options.module === "personal-vocabulary" && state.targetLanguage !== "es") items = pool;
+    else items = pool.filter((phrase) => module?.ids.includes(phrase.id));
+    if (!items.length) {
+      toast("Deze missie heeft nog geen oefenmateriaal. Kies een andere missie.");
+      return;
+    }
+  }
+  if (!items.length) {
+    toast("Voeg eerst een woord of zin toe aan je persoonlijke lesmateriaal.");
+    return;
+  }
+  if (mode === "listen" && (!("speechSynthesis" in window) || !languageSpeechLocale())) {
+    mode = "type";
+    toast("Luisteren is niet beschikbaar voor deze taal in je browser. Je kunt de vertaling typen.");
+  }
+  if (mode === "speak" && (!(window.SpeechRecognition || window.webkitSpeechRecognition) || !languageSpeechLocale())) {
+    mode = "type";
+    toast("Spraakherkenning is niet beschikbaar. Je kunt je antwoord typen.");
+  }
+  if (items.length < 2 && (mode === "choice" || mode === "listen")) mode = "type";
+  languageSession = { mode, items: shuffled(items), index: 0, correct: 0, answered: false, feedback: null, review: Boolean(options.review) };
+  sentenceBuild = [];
+  sentenceTiles = [];
+  currentView = "lesson";
+  document.querySelectorAll("[data-view]").forEach((el) => el.classList.remove("active"));
+  document.querySelector("#breadcrumb-current").textContent = "Oefensessie";
+  document.querySelector("#sidebar").classList.remove("mobile-open");
+  render();
+  window.scrollTo(0, 0);
+}
+function updatePhraseProgress(phrase, correct, mode = "cards") {
+  const key = `${state.targetLanguage}:${phrase.id}`;
+  const previous = state.languageProgress[key] || { correct: 0, attempts: 0 };
+  const successes = Math.max(0, Number(previous.correct) || 0) + (correct ? 1 : 0);
+  const interval = correct ? (successes === 1 ? 5 * 60_000 : successes === 2 ? 24 * 60 * 60_000 : 3 * 24 * 60 * 60_000) : 5 * 60_000;
+  const modes = { ...(previous.modes||{}) };
+  if (correct) modes[mode] = (Number(modes[mode])||0)+1;
+  state.languageProgress[key] = { correct: successes, attempts: (Number(previous.attempts) || 0) + 1, due: Date.now() + interval, lastSeen: Date.now(), modes };
+  if (correct && successes === 3) toast("Zin geleerd! Je krijgt deze later opnieuw te zien.");
+}
+function answerLanguageQuestion(phrase, correct) {
+  if (languageSession.answered) return;
+  const previousUnlocked = state.targetLanguage === "es" ? highestUnlockedLanguageLevel() : 0;
+  languageSession.answered = true;
+  languageSession.feedback = correct;
+  if (correct) languageSession.correct++;
+  updatePhraseProgress(phrase, correct, languageSession.mode);
+  if (state.targetLanguage === "es") unlockLanguageLevelIfReady(previousUnlocked);
+  save();
+  render();
+}
+function finishLanguageSession() {
+  const completionId = `language:${state.targetLanguage}:${localDateKey()}:${languageSession.mode}:${languageSession.review?"review":"lesson"}`;
+  const rewarded = !state.completedActivities.includes(completionId);
+  if (rewarded) {
+    state.completedActivities.push(completionId);
+    state.languageXP = (Number(state.languageXP) || 0) + 15;
+    state.xp = (Number(state.xp) || 0) + 15;
+    state.languageActivities = (Number(state.languageActivities) || 0) + 1;
+    state.todayMinutes = (Number(state.todayMinutes) || 0) + 5;
+    state.studyMinutes = (Number(state.studyMinutes) || 0) + 5;
+    const today = localDateKey();
+    const yesterday = localDateKeyFor(new Date(Date.now() - 24 * 60 * 60 * 1000));
+    state.languageStreak = state.lastLanguageDate === today ? state.languageStreak : state.lastLanguageDate === yesterday ? state.languageStreak + 1 : 1;
+    state.lastLanguageDate = today;
+  }
+  save();
+  languageSession = null;
+  setView("dashboard");
+  window.scrollTo(0, 0);
+  toast(rewarded?"Sessie afgerond · +15 XP":"Sessie afgerond · je dagbonus heb je al verdiend");
+}
+function localDateKeyFor(date) {
+  return `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,"0")}-${String(date.getDate()).padStart(2,"0")}`;
+}
 function setView(view) {
   currentView = view;
   document.querySelectorAll("[data-view]").forEach((el) => el.classList.toggle("active", el.dataset.view === view));
-  const labels = { dashboard: "Dashboard", explore: "Explore", graph: "Knowledge graph", paths: "Learning paths", skills: "My knowledge", practice: "Practice", library: "Library", tutor: "AI tutor", achievements: "Achievements", profile: "Profile & settings", lesson: "Lesson", course: "Course", flags: "European flags" };
+  const labels = { dashboard: "Vandaag", explore: "Talen", graph: "Mijn taalreis", paths: "Mijn leerpad", skills: "Mijn voortgang", practice: "Oefenen", library: "Woordenboek", tutor: "Taalcoach", achievements: "Mijlpalen", profile: "Leerinstellingen", lesson: "Oefensessie", course: "Mijn leerpad", placement: "Starttoets", flags: "Taal leren" };
   document.querySelector("#breadcrumb-current").textContent = labels[view] || "Dashboard";
   document.querySelector("#sidebar").classList.remove("mobile-open");
   render();
@@ -273,7 +417,11 @@ function openLesson(topicId, topicName = "", review = false) {
   window.scrollTo(0, 0);
 }
 function openCourse(topicId, topicName = "") {
-  if (topicId === "europe-countries") return openFlags("overview");
+  if ((window.OMNIA_LANGUAGES || []).some((language)=>language.code===topicId)) {
+    state.targetLanguage = topicId;
+    state.languageTodayDate = localDateKey();
+    save();
+  }
   currentCourseId = topicId;
   currentTopicName = topicName || topics.find((item) => item.id === topicId)?.name || "Knowledge topic";
   selectedLearningMode = "read";
@@ -334,7 +482,7 @@ function heading(kicker, title, description, action = "") {
 function progressRing(value, label) {
   return `<div class="progress-ring" style="--progress:${value * 3.6}deg"><div><b>${value}%</b><small>${label}</small></div></div>`;
 }
-function coursePage() {
+function legacyCoursePage() {
   const topic = topics.find((item) => item.id === currentCourseId);
   const title = topic?.name || currentTopicName || "Knowledge topic";
   const ids = courseCurricula[currentCourseId] || [];
@@ -440,7 +588,7 @@ function lessonPage() {
     <div class="check-actions">${isReviewMode && lessonFeedback === true ? `<button class="button button-primary" data-action="finish-review">Finish review <span>→</span></button>` : completedDisplay ? `<button class="button button-primary" data-action="back-dashboard">Back to your dashboard <span>→</span></button>` : lessonFeedback === true ? `<button class="button button-primary" data-action="complete-lesson" data-id="${currentLessonId}">${completed ? "Back to course" : "Complete lesson · +20 XP"} <span>→</span></button>` : `<button class="button button-primary" data-action="check-lesson" ${lessonAnswer === null ? "disabled" : ""}>Check my answer <span>→</span></button>`}<span>Knowledge checked through retrieval, not page views.</span></div></section>
     <footer class="lesson-source"><div><span class="eyebrow">FURTHER READING</span><p><a href="${esc(lesson.source[1])}" target="_blank" rel="noopener noreferrer">${esc(lesson.source[0])} ↗</a></p><small>${esc(lesson.sourceNote)}</small></div><button class="text-link" data-action="save-lesson-note" data-id="${currentLessonId}">▤ Save a note</button></footer></article></div>`;
 }
-function dashboard() {
+function legacyDashboard() {
   const level = Math.floor(state.xp / 500) + 1;
   const hasLearning = state.completedLessons.length > 0 || masteredFlagCount() > 0;
   const primaryAction = hasLearning
@@ -459,6 +607,238 @@ function dashboard() {
     </div></section>
     <section class="lower-grid"><article class="panel today-panel"><div class="section-heading compact"><div><div class="eyebrow">A LITTLE EVERY DAY</div><h2>Today’s learning</h2></div><span class="date-chip">${new Intl.DateTimeFormat("en-US",{day:"2-digit",month:"short"}).format(new Date()).toUpperCase()}</span></div><div class="today-list"><div class="today-row"><span class="task-marker review">◉</span><div><b>Learn: The cell</b><small>Intro lesson · about 10 min</small></div><button class="tiny-button" data-action="learn" data-id="biology">Start <span>→</span></button></div><div class="today-row"><span class="task-marker lesson">◉</span><div><b>Learn: Programming basics</b><small>Intro lesson · about 10 min</small></div><button class="tiny-button" data-action="continue">Start <span>→</span></button></div><div class="today-row"><span class="task-marker challenge">✧</span><div><b>Daily curiosity challenge</b><small>One question · 3 min · +15 XP</small></div><button class="tiny-button" data-action="challenge">Try <span>→</span></button></div></div></article><article class="panel discover-panel"><div class="section-heading compact"><div><div class="eyebrow">FOLLOW YOUR CURIOSITY</div><h2>Discover something new</h2></div><span class="sparkle">✳</span></div><button type="button" class="discover-item" data-topic="neuroscience"><span class="discover-art art-brain">◉</span><span class="discover-copy"><small>NEUROSCIENCE · 8 MIN READ</small><b>Why does your brain need sleep?</b><span>Memory · Biology · Psychology</span></span><span class="discover-arrow">↗</span></button><button type="button" class="discover-item" data-topic="music"><span class="discover-art art-wave">∿</span><span class="discover-copy"><small>MATHEMATICS × MUSIC</small><b>The hidden patterns in a melody</b><span>Patterns · Sound · Creativity</span></span><span class="discover-arrow">↗</span></button></article></section>`;
 }
+function dashboard() {
+  const language = languageByCode();
+  const content = currentLanguageContent();
+  const pool = languagePhrasePool();
+  const nextModule = nextLanguageModule();
+  const mastered = learnedPhraseCount();
+  const dueCount = pool.filter(phraseDue).length;
+  const goalMinutes = Number(state.goalMinutes) || 15;
+  const recallMinutes = Math.max(2, Math.round(goalMinutes * .2));
+  const contextMinutes = Math.max(5, Math.round(goalMinutes * .53));
+  const speakMinutes = Math.max(3, goalMinutes - recallMinutes - contextMinutes);
+  const goalLabel = { travel: "Reizen", work: "Werk", culture: "Cultuur & vrienden", exam: "Examen", personal: "Voor mezelf" }[state.languageGoal] || "Reizen";
+  const firstName = document.querySelector(".profile-copy b")?.textContent || "taalleerder";
+  const nextStepButton = pool.length && nextModule
+    ? `<button class="button button-primary" data-action="start-language-module" data-module="${esc(nextModule.id)}" data-mode="${state.languageMode}">${languageModuleComplete(nextModule)?"Herhaal je volgende les":"Start je volgende les"} <span>→</span></button>`
+    : '<button class="button button-primary" data-view="course">Start met leren <span>→</span></button>';
+  return `${heading(`JOUW TAALREIS · ${new Intl.DateTimeFormat("nl-NL",{weekday:"long",day:"numeric",month:"long"}).format(new Date()).toUpperCase()}`, `Welkom terug, ${esc(firstName)} <span class="wave">✳</span>`, "Een beetje taal, elke dag. Luister, probeer, maak fouten en merk hoe ver je komt.", nextStepButton)}
+    <section class="language-hero"><div class="language-hero-copy"><span class="welcome-label"><i></i> JOUW HOOFDTAAL · ${esc(language?.name.toUpperCase() || "SPAANS")}</span><h2>${esc(language?.nativeName || "Español")}<br/><em>${content?"De wereld ligt open.":"Jouw taal. Jouw tempo."}</em></h2><p>${content?esc(content.subtitle):"Maak je eigen woordenschat en oefen die met luisteren, terughalen en herhalen."} Leren begint op nul; je voortgang groeit mee met wat je echt oefent.</p><div class="language-hero-actions"><button class="button button-primary" data-view="course">Ga verder leren <span>→</span></button><button class="button button-secondary" data-action="start-language-placement">Doe de starttoets</button><button class="button button-secondary" data-view="explore">Kies een andere taal</button></div><div class="language-level-line"><span>${esc(state.languageLevel)} · ${esc(goalLabel)}</span><span>${Number(state.languageXP)||0} XP · ${Number(state.languageStreak)||0} ${Number(state.languageStreak)===1?"dag":"dagen"} op rij</span></div></div><div class="language-orbit"><div class="language-orbit-ring r1"></div><div class="language-orbit-ring r2"></div><div class="language-orbit-ring r3"></div><span class="language-orbit-core">${esc(language?.code.toUpperCase() || "ES")}</span><i class="language-orbit-dot d1"></i><i class="language-orbit-dot d2"></i><i class="language-orbit-dot d3"></i></div></section>
+    <section class="language-stat-strip"><article><span>◈</span><div><b>${mastered}</b><small>${countLabel(mastered,"leeritem","leeritems")} onthouden</small></div></article><article><span>◉</span><div><b>${pool.length}</b><small>${countLabel(pool.length,"leeritem","leeritems")} in je leerpad</small></div></article><article><span>⟳</span><div><b>${dueCount}</b><small>${countLabel(dueCount,"leeritem","leeritems")} klaar voor herhaling</small></div></article><article><span>◷</span><div><b>${Math.max(0,goalMinutes-(Number(state.todayMinutes)||0))}</b><small>minuten tot je dagdoel</small></div></article></section>
+    <div class="language-dashboard-grid"><section class="language-panel daily-plan"><div class="section-heading compact"><div><div class="eyebrow">KLEINE STAPPEN, GROOT EFFECT</div><h2>Jouw ${goalMinutes} minuten vandaag</h2></div><span class="daily-plan-icon">✦</span></div><div class="daily-plan-steps"><div class="daily-step"><span>01</span><div><b>Haal woorden terug</b><small>${dueCount?`${countLabel(dueCount,"leeritem","leeritems")} wachten op herhaling`:"Korte oefening om je geheugen wakker te maken"}</small></div><span class="daily-step-time">${recallMinutes} min</span></div><div class="daily-step"><span>02</span><div><b>Leer in context</b><small>${content?"Een mini-les over alledaagse gesprekken":"Voeg woorden toe aan je eigen leerpad"}</small></div><span class="daily-step-time">${contextMinutes} min</span></div><div class="daily-step"><span>03</span><div><b>Luister en spreek</b><small>Hoor de uitspraak, zeg het hardop, probeer het opnieuw</small></div><span class="daily-step-time">${speakMinutes} min</span></div></div>${nextModule&&pool.length?`<button class="button button-primary" data-action="start-language-module" data-module="${esc(nextModule.id)}" data-mode="${state.languageMode}">Start je volgende les <span>→</span></button>`:'<button class="button button-primary" data-view="course">Start met leren <span>→</span></button>'}<div class="daily-goal"><span>VOORTGANG DAGDOEL</span><div class="progress-bar"><i style="width:${Math.min(100,Math.round((Number(state.todayMinutes)||0)/goalMinutes*100))}%"></i></div><b>${Number(state.todayMinutes)||0} / ${goalMinutes} min</b></div></section>
+    <section class="language-panel daily-method"><div class="eyebrow">GEBASEERD OP HOE JE GEHEUGEN LEERT</div><h2>Niet alleen woorden stampen.</h2><p>Leer een zin in context. Luister naar de klank. Haal de betekenis uit je geheugen. Gebruik het antwoord later opnieuw op het juiste moment.</p><div class="method-chips"><span>1 · Begrijp</span><span>2 · Haal terug</span><span>3 · Gebruik</span><span>4 · Herhaal slim</span></div><button class="text-link" data-view="course">Bekijk jouw leerpad →</button></section></div>
+    <section class="section-block"><div class="section-heading"><div><div class="eyebrow">JOUW VOLGENDE STAP</div><h2>${content?"Spaans in echte situaties":`${esc(language?.name||"Deze taal")} in jouw dagelijks leven`}</h2></div><button class="text-link" data-view="course">Bekijk het hele leerpad →</button></div>${nextModule&&pool.length?`<article class="language-next-lesson"><span class="language-module-symbol">${esc(nextModule.scene||"✳")}</span><div><small>${esc(nextModule.level||state.languageLevel)} · LES ${languageModules().indexOf(nextModule)+1} VAN ${languageModules().length}</small><b>${esc(nextModule.title)}</b><span>${esc(nextModule.description)}</span></div><button class="button button-primary" data-action="start-language-module" data-module="${esc(nextModule.id)}" data-mode="${state.languageMode}">${languageModuleComplete(nextModule)?"Herhalen":"Start les"} <span>→</span></button></article>`:'<div class="language-empty">Voeg je eerste woord toe aan je leerpad en OMNIA helpt je daarmee te oefenen.</div>'}</section>`;
+}
+function languageModules() {
+  if (state.targetLanguage !== "es") return [{ id: "personal-vocabulary", label: "EIGEN LEERPAD", title: "Jouw woorden, jouw wereld", description: "Bouw een persoonlijke woordenlijst en oefen met kaarten, typen en luisteren.", ids: state.languageWords.filter((word)=>word.languageCode===state.targetLanguage).map((word)=>word.id) }];
+  return window.OMNIA_LANGUAGE_CONTENT?.es?.curriculum?.find((level)=>level.id===state.languageLevel)?.modules || [];
+}
+function languageModulePhrases(module) {
+  return languagePhrasePool().filter((phrase)=>module.ids.includes(phrase.id));
+}
+function languageModuleComplete(module) {
+  const phrases = languageModulePhrases(module);
+  return phrases.length > 0 && phrases.every((phrase)=>Number(phraseProgress(phrase).attempts) > 0);
+}
+function nextLanguageModule() {
+  const modules = languageModules();
+  return modules.find((module)=>!languageModuleComplete(module)) || modules[0];
+}
+function spanishCurriculumLevels() {
+  return window.OMNIA_LANGUAGE_CONTENT?.es?.curriculum || [];
+}
+function languageLevelPhrases(levelId) {
+  const moduleIds = spanishCurriculumLevels().find((level)=>level.id===levelId)?.modules.flatMap((module)=>module.ids) || [];
+  return languagePhrasePool("es").filter((phrase)=>moduleIds.includes(phrase.id));
+}
+function languageLevelProgress(levelId) {
+  const phrases = languageLevelPhrases(levelId);
+  const learned = phrases.filter((phrase)=>Number(state.languageProgress[`es:${phrase.id}`]?.correct)>=3).length;
+  const skills = new Set(phrases.flatMap((phrase)=>Object.entries(state.languageProgress[`es:${phrase.id}`]?.modes||{})
+    .filter(([,count])=>Number(count)>0)
+    .map(([mode])=>({read:"lezen",listen:"luisteren",visual:"kijken",speak:"spreken",type:"schrijven",build:"schrijven"}[mode]))
+    .filter(Boolean)));
+  return { learned, total: phrases.length, percent: phrases.length ? Math.round(learned / phrases.length * 100) : 0, skillCount: skills.size };
+}
+function languageLevelComplete(levelId) {
+  const progress=languageLevelProgress(levelId);
+  return progress.total>0&&progress.learned/progress.total>=.75&&progress.skillCount>=3;
+}
+function startLanguagePlacement() {
+  const questions = currentLanguageContent()?.placementQuestions || [];
+  if (!questions.length) {
+    toast("Voor deze taal is nog geen niveautoets beschikbaar.");
+    return;
+  }
+  placementSession = null;
+  setView("placement");
+}
+function beginLanguagePlacement() {
+  const questions=currentLanguageContent()?.placementQuestions||[];
+  if (!questions.length) {
+    toast("Voor deze taal is nog geen niveautoets beschikbaar.");
+    return;
+  }
+  placementSession={questions,index:0,answers:[]};
+  render();
+}
+function finishLanguagePlacement() {
+  if (!placementSession) return;
+  const levels = spanishCurriculumLevels();
+  const scores = Object.fromEntries(levels.map((level)=>[level.id,0]));
+  placementSession.questions.forEach((question,index)=>{
+    if (placementSession.answers[index] === question.answer) scores[question.level] = (scores[question.level]||0)+1;
+  });
+  let placedIndex = 0;
+  for (let index=0; index<levels.length; index++) {
+    if ((scores[levels[index].id]||0) >= 2) placedIndex = index;
+    else break;
+  }
+  const level = levels[placedIndex]?.id || "A0";
+  state.languagePlacement = { level, scores, total: placementSession.questions.length, date: localDateKey() };
+  state.languageLevel = level;
+  placementSession = null;
+  save();
+  render();
+}
+function highestUnlockedLanguageLevel() {
+  const levels = spanishCurriculumLevels();
+  const placementIndex = levels.findIndex((level)=>level.id===state.languagePlacement?.level);
+  let unlocked = Math.max(0,placementIndex);
+  for (let index=0; index<levels.length-1; index++) {
+    const progress = languageLevelProgress(levels[index].id);
+    if (progress.total && progress.learned / progress.total >= .75 && progress.skillCount >= 3) unlocked = index + 1;
+    else break;
+  }
+  return unlocked;
+}
+function unlockLanguageLevelIfReady(previousUnlocked) {
+  const unlocked = highestUnlockedLanguageLevel();
+  if (unlocked > previousUnlocked) {
+    state.languageLevel = spanishCurriculumLevels()[unlocked].id;
+    toast(`${state.languageLevel} ontgrendeld · Je kunt verder met je volgende leerdoelen.`);
+  }
+}
+function languageCatalog() {
+  const query = languageFilter.trim().toLowerCase();
+  const allLanguages = [...(window.OMNIA_LANGUAGES || []), ...state.customLanguages];
+  const languages = allLanguages.filter((language)=>!query||`${language.name} ${language.nativeName} ${language.code}`.toLowerCase().includes(query));
+  const active = languageByCode();
+  return `${heading("TAALUNIVERSUM · " + allLanguages.length + " TALEN", "Welke taal wil je leren?", "Van een eerste reiszin tot vloeiend spreken: kies een taal en maak een leerpad dat bij jouw leven past.", '<button class="button button-secondary" data-view="dashboard">← Terug naar vandaag</button>')}<section class="language-picker-hero"><div><span class="eyebrow">JOUW HUIDIGE LEERPAD</span><h2>${esc(active?.nativeName||"Kies een taal")} <span>${esc(active?.name||"")}</span></h2><p>Je voortgang en woordenschat worden per taal apart bijgehouden. Je kunt meerdere talen naast elkaar leren.</p></div><button class="button button-primary" data-view="course">Open deze taal <span>→</span></button></section><div class="language-catalog-toolbar"><label class="inline-search"><span>⌕</span><input id="language-filter" value="${esc(languageFilter)}" placeholder="Zoek op Nederlandse naam, eigen naam of code..." /><kbd>/</kbd></label><span>${languages.length} van ${allLanguages.length} talen gevonden</span></div><div class="language-catalog-grid">${languages.map((language)=>{const isCurrent=language.code===state.targetLanguage,learned=learnedPhraseCount(language.code),hasContent=Boolean(window.OMNIA_LANGUAGE_CONTENT?.[language.code]);return `<button class="language-choice ${isCurrent?"current":""}" data-language-code="${esc(language.code)}"><span class="language-choice-code">${esc(language.code.toUpperCase())}</span><span class="language-choice-name"><b>${esc(language.name)}</b><small>${esc(language.nativeName)} · ${esc(language.code)}</small></span><span class="language-choice-progress">${learned?`${learned} onthouden`:hasContent?"STARTERPAD":"Eigen leerpad"}</span><span class="language-choice-arrow">${isCurrent?"✓":"→"}</span></button>`}).join("")||'<div class="language-empty">Geen taal gevonden. Probeer de Nederlandse naam, de eigen schrijfwijze of een taalcode.</div>'}</div><form id="custom-language-form" class="custom-language-form"><div><span class="eyebrow">STAAT JOUW TAAL ER NIET TUSSEN?</span><b>Voeg zelf een taal toe</b><small>Ook dialecten, gebarentalen en talen met een ander schrift.</small></div><label>Naam van de taal<input name="name" placeholder="Bijv. Limburgs of Nederlandse Gebarentaal" required maxlength="80" /></label><label>Naam in de eigen taal<input name="nativeName" placeholder="Optioneel" maxlength="80" /></label><button class="button button-secondary">Toevoegen <span>＋</span></button></form><p class="content-note">De catalogus bevat ISO 639-1-talen en door jou toegevoegde talen. Een persoonlijke woordenlijst en oefenruimte zijn voor elke taal beschikbaar; voorbeeldlessen worden zorgvuldig taal voor taal uitgebreid.</p>`;
+}
+function placementPage() {
+  if (!placementSession) {
+    const placement=state.languagePlacement;
+    return `${heading("STARTTOETS · SPAANS", "Ontdek waar je kunt beginnen", "Beantwoord korte vragen van beginner tot gevorderd. Je krijgt een praktisch startpunt, geen officieel CEFR-certificaat.", '<button class="button button-secondary" data-view="course">← Terug naar leerpad</button>')}<section class="placement-intro"><span class="placement-mark">A0 → C2</span><h2>${placement?`Je huidige startniveau is ${esc(placement.level)}`:"Nog geen startniveau bepaald"}</h2><p>De toets bevat 21 meerkeuzevragen over woordenschat en grammatica. Je kunt hem op elk moment opnieuw doen. Voor een betrouwbare CEFR-beoordeling zijn ook luisteren, spreken, lezen en schrijven nodig.</p>${placement?`<div class="placement-result-note">Laatst gedaan op ${esc(placement.date)} · gebruik de toets als indicatie, niet als examenresultaat.</div>`:""}<button class="button button-primary" data-action="start-language-placement">${placement?"Doe de toets opnieuw":"Begin de starttoets"} <span>→</span></button></section>`;
+  }
+  const question=placementSession.questions[placementSession.index];
+  const selected=placementSession.answers[placementSession.index];
+  return `${heading("STARTTOETS · SPAANS", "Wat betekent deze zin?", "Kies het beste antwoord. De vragen worden geleidelijk moeilijker.", '<button class="button button-secondary" data-action="cancel-language-placement">Stop toets</button>')}<section class="placement-test-card"><div class="placement-progress"><span>VRAAG ${placementSession.index+1} / ${placementSession.questions.length}</span><span>${esc(question.level)}-niveau</span></div><div class="progress-bar"><i style="width:${Math.round((placementSession.index+1)/placementSession.questions.length*100)}%"></i></div><h2>${esc(question.prompt)}</h2><div class="placement-choices">${question.choices.map((choice,index)=>`<button class="placement-choice ${selected===index?"selected":""}" data-action="answer-language-placement" data-answer="${index}" aria-pressed="${selected===index}"><span>${String.fromCharCode(65+index)}</span>${esc(choice)}</button>`).join("")}</div><button class="button button-primary" data-action="next-language-placement" ${selected===undefined?"disabled":""}>${placementSession.index===placementSession.questions.length-1?"Bekijk mijn startniveau":"Volgende vraag"} <span>→</span></button></section>`;
+}
+function coursePage() {
+  const language = languageByCode();
+  const content = currentLanguageContent();
+  const pool = languagePhrasePool();
+  const modules = languageModules();
+  const learned = learnedPhraseCount();
+  const options = ["read","listen","visual","speak","type","build","choice","cards"];
+  const modeNames = { read:["Lezen","Begrijp Spaanse zinnen in context","Aa"], listen:["Luisteren","Herken klanken en betekenis","♫"], visual:["Kijken","Lees een visuele situatie","◉"], speak:["Spreken","Zeg het hardop en krijg feedback","◌"], type:["Schrijven","Vertaal zelf, zonder hints","⌨"], build:["Zin bouwen","Zet woorden in de juiste volgorde","⌁"], choice:["Woordenschat","Haal de juiste vertaling op","？"], cards:["Flitskaarten","Haal woorden actief terug","▧"] };
+  const canListen = "speechSynthesis" in window && Boolean(languageSpeechLocale());
+  const canSpeak = Boolean((window.SpeechRecognition || window.webkitSpeechRecognition) && languageSpeechLocale());
+  const modeCards = options.map((mode)=>{const [title,description,glyph]=modeNames[mode],disabled=(mode==="listen"&&!canListen)||(mode==="speak"&&!canSpeak);return `<button class="language-mode-card ${state.languageMode===mode?"selected":""}" data-action="set-language-mode" data-mode="${mode}" ${disabled?"disabled":""}><span>${glyph}</span><b>${title}</b><small>${disabled?"Niet beschikbaar in deze browser":description}</small>${state.languageMode===mode?'<i>✓</i>':""}</button>`}).join("");
+  const curriculum = state.targetLanguage==="es" ? spanishCurriculumLevels() : [];
+  const unlockedIndex = state.targetLanguage==="es" ? highestUnlockedLanguageLevel() : 0;
+  const currentLevel=curriculum.find((level)=>level.id===state.languageLevel);
+  const levelProgress=currentLevel?languageLevelProgress(currentLevel.id):{learned:0,total:pool.length,percent:0};
+  const nextModule=nextLanguageModule();
+  const nextModuleIndex=nextModule?modules.indexOf(nextModule):-1;
+  const completedLessons=modules.filter(languageModuleComplete).length;
+  const levelRail = curriculum.length ? `<nav class="simple-level-map" aria-label="Taalniveaus">${curriculum.map((level,index)=>{const locked=index>unlockedIndex,complete=languageLevelComplete(level.id);return `<button class="simple-level-step ${level.id===state.languageLevel?"active":""} ${complete?"complete":""}" data-action="select-language-level" data-level="${level.id}" ${locked?"disabled":""} aria-current="${level.id===state.languageLevel?"step":"false"}"><span>${complete?"✓":level.id}</span><small>${esc(level.id)}</small></button>`}).join("")}</nav>` : "";
+  const pathLessons=modules.map((module,index)=>{
+    const phrases=languageModulePhrases(module);
+    const complete=languageModuleComplete(module);
+    const locked=nextModuleIndex>=0&&index>nextModuleIndex;
+    const active=!complete&&!locked;
+    const mastered=phrases.filter(phraseIsLearned).length;
+    const status=complete?"Voltooid":locked?"Eerst vorige les":active?"Volgende les":"Klaar om te herhalen";
+    const grammarNotes=module.grammarNotes||[];
+    const skillLabels={read:"Lezen",listen:"Luisteren",speak:"Spreken",write:"Schrijven"};
+    const lessonDetails=`<details class="path-lesson-details"><summary>Lesmateriaal · grammatica, ${phrases.length} leeritems en vier vaardigheden</summary><section><b>Grammatica</b><p>${esc(module.grammar||"Woordenschat en zinsbouw in context.")}</p></section>${grammarNotes.map((note)=>`<section><b>${esc(note.title)}</b><p>${esc(note.text)}</p><small>${esc(note.examples)}</small></section>`).join("")}<section><b>Leestekst · ${esc(module.title)}</b><p class="lesson-reading">${esc(module.reading||"Lees de voorbeeldzinnen en let op de grammaticale vormen in context.")}</p></section><section class="lesson-skills"><b>Oefen alle vier vaardigheden</b>${Object.entries(module.skillTasks||{}).map(([skill,task])=>`<div><strong>${esc(skillLabels[skill]||skill)}</strong><p>${esc(task)}</p></div>`).join("")}</section><section><b>Woorden en voorbeeldzinnen</b><ul>${phrases.map((phrase)=>`<li><span>${esc(phrase.nl)}</span><b>${esc(phrase.target)}</b></li>`).join("")}</ul></section></details>`;
+    return `<article class="path-lesson ${complete?"complete":""} ${active?"current":""} ${locked?"locked":""}"><span class="path-lesson-marker">${complete?"✓":String(index+1).padStart(2,"0")}</span><div class="path-lesson-copy"><small>${esc(module.level||state.languageLevel)} · ${status}</small><b>${esc(module.title)}</b><span>${esc(module.description)}</span><div class="path-lesson-progress"><i style="width:${phrases.length?Math.round(mastered/phrases.length*100):0}%"></i></div><span>${phrases.length?`${mastered} van ${phrases.length} leeritems onthouden`:"Voeg eerst woorden toe aan je woordenlijst."}</span>${lessonDetails}</div><button class="button ${active?"button-primary":"button-secondary"}" data-action="start-language-module" data-module="${esc(module.id)}" data-mode="${esc(state.languageMode)}" ${locked||!phrases.length?"disabled":""}>${complete?"Opnieuw oefenen":active?"Start les":"Herhalen"} <span>→</span></button></article>`;
+  }).join("");
+  const nextAction=nextModule&&pool.length
+    ? `<button class="button button-primary" data-action="start-language-module" data-module="${esc(nextModule.id)}" data-mode="${esc(state.languageMode)}">${languageModuleComplete(nextModule)?"Oefen deze les opnieuw":"Start les"} <span>→</span></button>`
+    : '<button class="button button-primary" data-action="focus-add-word">＋ Voeg je eerste woord toe</button>';
+  return `${heading("JOUW LEERPAD", `${esc(language?.name||"Taal leren")} in kleine stappen`, "Volg de route van boven naar beneden. Je hoeft alleen de volgende les te doen.", `<button class="button button-secondary" data-action="start-language-placement">Doe de starttoets</button><button class="button button-secondary" data-view="explore">← Kies een andere taal</button>`)}<section class="simple-course-hero"><div><span class="eyebrow">${esc(language?.nativeName||"")} · ${esc(state.languageLevel)} · ${state.languagePlacement?"STARTNIVEAU":"VANAF NUL"}</span><h2>${currentLevel?esc(currentLevel.title):"Jouw persoonlijke leerpad"}</h2><p>${currentLevel?esc(currentLevel.subtitle):"Voeg je eigen woorden toe en begin met oefenen."}</p><div class="simple-course-progress"><span>${completedLessons} van ${modules.length} lessen gedaan</span><span>${levelProgress.percent}% van dit niveau onthouden</span></div><div class="progress-bar"><i style="width:${levelProgress.percent}%"></i></div></div><div class="simple-course-next"><small>JOUW VOLGENDE STAP</small><b>${esc(nextModule?.title||"Klaar voor je eerste woord?")}</b>${nextAction}</div></section>${levelRail}
+  ${currentLevel?`<section class="simple-path-section"><div class="simple-path-heading"><div><span class="eyebrow">JOUW ROUTE · ${esc(state.languageLevel)}</span><h2>Een les tegelijk</h2></div><span>${completedLessons} / ${modules.length}</span></div><div class="simple-path-list">${pathLessons}</div><p class="simple-path-note">Een les is klaar zodra je alle leeritems een keer hebt geoefend. Je blijft ze daarna herhalen tot je ze echt kent.</p></section>`:`<section class="language-path-empty"><span class="eyebrow">BEGIN MET JOUW EIGEN WOORDEN</span><h2>Maak je eerste les.</h2><p>Voeg een woord of zin toe. Je kunt daarna direct oefenen met lezen, luisteren, schrijven en herhalen.</p><button class="button button-primary" data-action="focus-add-word">＋ Voeg je eerste woord toe</button></section>`}
+  <details class="path-more-options"><summary>Meer opties <span>Oefenvormen, doelen en eigen woorden</span></summary><div class="path-options-content"><section class="language-practice-section"><div class="section-heading"><div><div class="eyebrow">OEFEN OP JOUW MANIER</div><h2>Kies een oefenvorm</h2></div><span class="filter-pill">Je kunt altijd wisselen</span></div><div class="language-mode-grid">${modeCards}</div></section><section class="language-settings-row"><label>Mijn doel<select id="language-goal"><option value="travel" ${state.languageGoal==="travel"?"selected":""}>Reizen & vakantie</option><option value="work" ${state.languageGoal==="work"?"selected":""}>Werk & studie</option><option value="culture" ${state.languageGoal==="culture"?"selected":""}>Vrienden & cultuur</option><option value="exam" ${state.languageGoal==="exam"?"selected":""}>Een examen halen</option><option value="personal" ${state.languageGoal==="personal"?"selected":""}>Voor mezelf</option></select></label><label>Dagelijks doel<select id="language-daily-goal"><option value="15" ${Number(state.goalMinutes)===15?"selected":""}>15 minuten</option><option value="30" ${Number(state.goalMinutes)===30?"selected":""}>30 minuten</option><option value="45" ${Number(state.goalMinutes)===45?"selected":""}>45 minuten</option><option value="60" ${Number(state.goalMinutes)===60?"selected":""}>60 minuten</option></select></label><span class="language-settings-saved">✓ Automatisch opgeslagen</span></section><section class="language-add-section" id="add-language-word"><div class="section-heading"><div><div class="eyebrow">EIGEN WOORDEN</div><h2>Voeg een woord of zin toe</h2></div><span class="filter-pill">${state.languageWords.filter((word)=>word.languageCode===state.targetLanguage).length} eigen zinnen</span></div><form id="language-word-form" class="language-word-form"><label>In het Nederlands<input name="source" placeholder="Bijv. Waar is het station?" required maxlength="120" /></label><label>In ${esc(language?.name||"de taal die je leert")}<input name="target" placeholder="Vertaling of zin" required maxlength="120" /></label><label>Uitspraak <span>(optioneel)</span><input name="sound" placeholder="Fonetische hint" maxlength="80" /></label><button class="button button-primary">Toevoegen <span>＋</span></button></form></section></div></details>`;
+}
+function languageSessionPage() {
+  if (!languageSession) return `${heading("TAALSESSIE","Klaar om te oefenen?","Kies een missie uit je leerpad om te beginnen.",'<button class="button button-primary" data-view="course">Open mijn leerpad →</button>')}`;
+  const phrase = languageSession.items[languageSession.index];
+  const total = languageSession.items.length;
+  const complete = !phrase;
+  const language = languageByCode();
+  const completionId=`language:${state.targetLanguage}:${localDateKey()}:${languageSession.mode}:${languageSession.review?"review":"lesson"}`;
+  const rewardLabel=state.completedActivities.includes(completionId)?"Dagbonus al verdiend":"+15 XP";
+  if (complete) return `${heading("MISSIE VOLTOOID", "Lekker bezig!", "Elke poging maakt je taalgevoel sterker. Wat je nog lastig vindt, komt binnenkort terug.",'<button class="button button-secondary" data-view="course">Bekijk leerpad</button>')}<section class="language-session-complete"><div class="session-confetti">✦</div><span class="eyebrow">SESSIERESULTAAT</span><h2>${languageSession.correct} van ${total} goed</h2><p>${Math.round(languageSession.correct/total*100)}% goed · ${languageSession.mode==="listen"?"Luistervaardigheid geoefend":languageSession.mode==="build"?"Zinnen gebouwd":languageSession.mode==="cards"?"Woorden actief teruggehaald":"Nieuwe leeritems geoefend"}.</p><div class="session-result-bar"><i style="width:${Math.round(languageSession.correct/total*100)}%"></i></div><div class="session-result-stats"><span>${rewardLabel}</span><span>${total} leeritems gezien</span><span>${learnedPhraseCount()} leeritems onthouden</span></div><button class="button button-primary" data-action="finish-language-session">Bewaar mijn voortgang <span>→</span></button></section>`;
+  const isListen = languageSession.mode === "listen";
+  const isRead = languageSession.mode === "read";
+  const isVisual = languageSession.mode === "visual";
+  const isSpeak = languageSession.mode === "speak";
+  const isBuild = languageSession.mode === "build";
+  const isType = languageSession.mode === "type";
+  const isCard = languageSession.mode === "cards";
+  const canSpeak = "speechSynthesis" in window && Boolean(languageSpeechLocale());
+  const canSpeakBack = Boolean((window.SpeechRecognition || window.webkitSpeechRecognition) && languageSpeechLocale());
+  let choices = [];
+  if (!isCard && !isBuild && !isType && !isSpeak) {
+    choices = shuffled([phrase, ...languageSession.items.filter((item)=>item.id!==phrase.id)]).slice(0,4);
+    if (!choices.includes(phrase)) choices[0] = phrase;
+    choices = shuffled(choices);
+  }
+  if (isBuild && !sentenceTiles.length && !languageSession.answered) sentenceTiles = shuffled(phrase.target.trim().split(/\s+/).map((word,index)=>({word,index})));
+  const displayPrompt = isListen ? `<div class="language-listen-prompt"><button class="listen-play" data-action="speak-language-phrase" aria-label="Luister naar de zin">♫</button><b>Wat hoor je?</b><small>Luister naar de klanken en kies de Nederlandse betekenis.</small><button class="text-link" data-action="speak-language-phrase">Luister opnieuw ↻</button></div>` :
+    isRead ? `<span class="eyebrow">LEES EN BEGRIJP</span><h2 class="target-language-text">${esc(phrase.target)}</h2><p class="language-session-hint">Wat betekent deze zin in deze situatie?</p>` :
+    isVisual ? `<div class="visual-language-scene" role="img" aria-label="Illustratie: ${esc(phrase.visual||"een alledaagse situatie")}"><span class="visual-scene-icons">${esc(phrase.visual||"🗣️ 💬")}</span><b>Bekijk de situatie</b><small>Welke Spaanse zin past hierbij?</small></div>` :
+    `<span class="eyebrow">${isBuild?"BOUW DE ZIN":isSpeak?"ZEG HET IN HET SPAANS":isType?"SCHRIJF ZELF":"VERTAAL NAAR HET "+language?.name?.toUpperCase()}</span><h2>${esc(phrase.nl)}</h2><p class="language-session-hint">${isBuild?"Tik de woorden aan in de juiste volgorde.":isSpeak?"Zeg de Spaanse vertaling hardop.":isType?"Schrijf de vertaling uit je hoofd.":"Welke zin past hierbij?"}</p>`;
+  const interaction = isCard ? `<div class="language-answer-card ${languageSession.answered?"revealed":""}"><span class="eyebrow">${languageSession.answered?"ANTWOORD":"ZEG HET EERST UIT JE HOOFD"}</span>${languageSession.answered?`<b>${esc(phrase.target)}</b><small>${esc(phrase.sound||"")}</small>${canSpeak?'<button class="text-link" data-action="speak-language-phrase">♫ Luister naar de uitspraak</button>':'<small>Geen browserstem beschikbaar</small>'}`:'<button class="button button-secondary" data-action="reveal-language-answer">Toon antwoord <span>→</span></button>'}</div>${languageSession.answered?`<div class="language-answer-actions"><button class="button button-secondary" data-action="rate-language-card" data-known="false">↻ Nog oefenen</button><button class="button button-primary" data-action="rate-language-card" data-known="true">✓ Ik wist het</button></div>`:""}` :
+    isBuild ? `<div class="sentence-builder"><div class="sentence-dropzone ${languageSession.answered?"locked":""}">${sentenceBuild.map((index)=>`<button data-action="remove-language-tile" data-tile="${index}">${esc(phrase.target.trim().split(/\s+/)[index])} ×</button>`).join("")||'<span>Jouw zin verschijnt hier…</span>'}</div><div class="sentence-tiles">${sentenceTiles.map(({word,index})=>sentenceBuild.includes(index)?"":`<button data-action="select-language-tile" data-tile="${index}" ${languageSession.answered?"disabled":""}>${esc(word)}</button>`).join("")}</div><button class="button button-primary" data-action="check-language-build" ${languageSession.answered?"disabled":""}>Controleer zin <span>→</span></button></div>` :
+    isType ? `<form class="language-type-answer" id="language-answer-form"><label for="language-answer">Jouw antwoord</label><div><input id="language-answer" name="answer" autocomplete="off" placeholder="Typ de Spaanse vertaling..." ${languageSession.answered?"disabled":""} /><button class="button button-primary" ${languageSession.answered?"disabled":""}>Controleer <span>→</span></button></div></form>` :
+    isSpeak ? `<div class="language-speaking-task">${canSpeakBack?`<button class="listen-play" data-action="record-language-pronunciation" aria-label="Start spraakherkenning">◉</button><b>${languageSession.answered?(languageSession.feedback?"Goed verstaan!":"Probeer het nog eens"):"Tik om je antwoord uit te spreken"}</b><small>${languageSession.answered?esc(phrase.target):"Je browser vergelijkt je uitspraak met de voorbeeldzin."}</small>${languageSession.answered?'<button class="text-link" data-action="next-language-phrase">Volgende zin →</button>':""}`:`<p>Spraakherkenning is niet beschikbaar. Typ je antwoord in plaats daarvan.</p><form class="language-type-answer" id="language-answer-form"><label for="language-answer">Jouw antwoord</label><div><input id="language-answer" name="answer" autocomplete="off" placeholder="Typ de Spaanse vertaling..." /><button class="button button-primary">Controleer <span>→</span></button></div></form>`}</div>` :
+    `<div class="language-answer-options">${choices.map((option)=>{const useDutch=isListen||isRead||isVisual;const text=useDutch?option.nl:option.target;const right=useDutch?option.nl===phrase.nl:option.target===phrase.target;const chosen=languageSession.feedback!==null&&right;const wrong=languageSession.feedback===false&&languageSession.chosen===text;return `<button class="language-answer-option ${chosen?"correct":""} ${wrong?"incorrect":""}" data-action="answer-language-choice" data-answer="${esc(text)}" data-correct="${right}" ${languageSession.answered?"disabled":""}><span>${esc(text)}</span><i>${chosen?"✓":wrong?"×":""}</i></button>`}).join("")}</div>`;
+  const feedback = languageSession.answered ? `<div class="language-feedback ${languageSession.feedback?"success":"try-again"}"><b>${languageSession.feedback?"Goed gedaan!":"Nog niet helemaal."}</b><span>${languageSession.feedback?esc(phrase.target):`Het juiste antwoord is: ${esc(isListen?phrase.nl:phrase.target)}`}</span><button class="button button-primary" data-action="next-language-phrase">${languageSession.index===total-1?"Bekijk resultaat":"Volgende item"} <span>→</span></button></div>` : "";
+  const micSupported = Boolean((window.SpeechRecognition || window.webkitSpeechRecognition) && languageSpeechLocale());
+  const modeLabel={read:"Begrijpend lezen",listen:"Luistervaardigheid",visual:"Kijkvaardigheid",speak:"Spreekvaardigheid",type:"Schrijfvaardigheid",build:"Zinsbouw",choice:"Woordenschat ophalen",cards:"Actief herinneren"}[languageSession.mode]||"Korte oefening";
+  return `<div class="language-session-top"><button class="text-link" data-action="exit-language-session">← Stop sessie</button><span>${esc(language?.nativeName||"")} · ${esc(state.languageLevel)} ${languageSession.review?"· HERHALEN":"· MISSIE"}</span>${canSpeak?'<button class="text-link" data-action="speak-language-phrase" aria-label="Luister naar uitspraak">♫ <span>Luister</span></button>':'<span class="speech-unavailable">Geen browserstem</span>'}</div><div class="language-session-wrap"><div class="language-session-progress"><span>ITEM ${languageSession.index+1} / ${total}</span><i><b style="width:${Math.round(languageSession.index/total*100)}%"></b></i><span>✦ ${Number(state.languageXP)||0} XP</span></div><section class="language-exercise-card"><div class="language-exercise-context"><span class="exercise-spark">✳</span><span><b>${esc(languageSession.review?"Herhaling met tussenpozen":modeLabel)}</b><small>${esc(language?.name||"Taal")} · ${esc(state.languageLevel)}</small></span><span class="exercise-points">+15 XP</span></div><div class="language-question">${displayPrompt}</div>${isCard||isListen||isBuild||isVisual||isRead||isSpeak?"":`<div class="language-sound-row">${canSpeak?`<button data-action="speak-language-phrase">♫ <span>Hoor de uitspraak</span></button>`:""}${micSupported?`<button data-action="record-language-pronunciation">◉ <span>Spreek na</span></button>`:""}<span>${esc(phrase.sound||(!canSpeak?"Geen browserstem beschikbaar":""))}</span></div>`}${interaction}${feedback}</section><p class="language-session-footnote">Probeer eerst zelf te herinneren. Daarna krijg je feedback en komt lastig materiaal eerder terug.</p></div>`;
+}
+function practice() {
+  const pool = languagePhrasePool();
+  const dueCount = pool.filter(phraseDue).length;
+  const learned = pool.filter(phraseIsLearned);
+  const sample = learned.slice(0,5).map((phrase)=>`<span class="review-word-chip">${esc(phrase.target)}</span>`).join("");
+  const language=languageByCode();
+  const canListen="speechSynthesis" in window&&Boolean(languageSpeechLocale());
+  const canSpeak=Boolean((window.SpeechRecognition||window.webkitSpeechRecognition)&&languageSpeechLocale());
+  return `${heading("OEFENEN · SLIM HERHALEN","Tijd om je geheugen te trainen",`Je ${esc(language?.name||"taal")} blijft beter hangen als je woorden actief ophaalt en later opnieuw tegenkomt.`, '<button class="button button-secondary" data-view="course">← Mijn leerpad</button>')}<section class="practice-language-hero"><div><span class="eyebrow">SLIM HERHALEN · ACTIEF OPHALEN</span><h2>${dueCount?`${countLabel(dueCount,"leeritem","leeritems")} ${dueCount===1?"is":"zijn"} klaar voor herhaling.`:"Je bent helemaal bij."}</h2><p>${dueCount?"Bekijk de Nederlandse hint, probeer de vertaling te herinneren en controleer daarna. Lastige leeritems komen eerder terug.":"Leer iets nieuws in je leerpad. Nieuwe woorden komen hier automatisch terug op het moment dat je ze bijna vergeet."}</p><button class="button button-primary" data-action="${dueCount?"start-language-review":"start-language-session"}" data-mode="${canListen?"listen":"cards"}">${dueCount?"Start herhaling":"Start een nieuwe oefensessie"} <span>→</span></button></div><div class="practice-memory-orbit"><span>${dueCount}</span><small>NU HERHALEN</small><i></i><b></b></div></section><div class="language-practice-tools"><article class="language-panel"><div class="eyebrow">KIES EEN TRAINING</div><h2>Verschillende spieren, één taal.</h2><div class="language-practice-tool-list"><button data-action="start-language-review" data-mode="cards"><span>▧</span><b>Flitskaarten</b><small>Actief ophalen uit je geheugen</small><i>→</i></button><button data-action="start-language-session" data-mode="read"><span>Aa</span><b>Lezen</b><small>Begrijp korte zinnen in context</small><i>→</i></button><button data-action="start-language-session" data-mode="listen"><span>♫</span><b>Luisteren</b><small>${canListen?"Hoor zinnen met de browserstem":"Typen blijft beschikbaar als audio ontbreekt"}</small><i>→</i></button><button data-action="start-language-session" data-mode="visual"><span>◉</span><b>Kijken</b><small>Lees een visuele scène en kies passend taalgebruik</small><i>→</i></button><button data-action="start-language-session" data-mode="speak"><span>◌</span><b>Spreken</b><small>${canSpeak?"Spreek na met browserherkenning":"Gebruik typen als spraakherkenning ontbreekt"}</small><i>→</i></button><button data-action="start-language-session" data-mode="build"><span>⌁</span><b>Zinnen bouwen</b><small>Oefen woordvolgorde in context</small><i>→</i></button><button data-action="start-language-session" data-mode="type"><span>⌨</span><b>Schrijven</b><small>Vertaal zonder meerkeuzehulp</small><i>→</i></button></div></article><article class="language-panel review-memory-list"><div class="eyebrow">DIT ZIT AL IN JE GEHEUGEN</div><h2>${learned.length} leeritems stevig geoefend</h2>${sample?`<div class="review-word-list">${sample}</div>`:'<p>Na drie goede herinneringen krijgt een leeritem hier de status “onthouden”. Er is nog geen voorkennis nodig.</p>'}<button class="text-link" data-view="skills">Bekijk je voortgang →</button></article></div>`;
+}
+function skills() {
+  const language=languageByCode();
+  const pool=languagePhrasePool();
+  const learned=pool.filter(phraseIsLearned);
+  const practiced=pool.filter((phrase)=>Number(phraseProgress(phrase).attempts)>0);
+  const due=pool.filter(phraseDue);
+  const masteredPercent=pool.length?Math.round(learned.length/pool.length*100):0;
+  const monthBars=[8,18,14,32,28,48,42,62,54,76,68,92].map((height,index)=>`<i class="${index<Math.min(12,Number(state.languageActivities)||0)?"active":""}" style="height:${height}%"></i>`).join("");
+  return `${heading("JOUW ONTWIKKELING","Mijn taalvoortgang",`Kijk wat je al kunt terughalen in ${esc(language?.name||"je nieuwe taal")} — en wat klaarstaat voor wat extra aandacht.`, '<button class="button button-primary" data-view="course">Verder leren <span>→</span></button>')}<section class="language-progress-hero"><div><span class="eyebrow">${esc(language?.nativeName||"")} · ${esc(state.languageLevel)}</span><h2>Een taal groeit<br/><em>item voor item.</em></h2><p>Je voortgang laat zien wat je geoefend hebt. Geen paginaweergaven, maar echte herinneringen en antwoorden.</p><div class="language-progress-meta"><span>✦ ${Number(state.languageXP)||0} XP verdiend</span><span>🔥 ${Number(state.languageStreak)||0} dagen geleerd</span><span>◷ ${Number(state.studyMinutes)||0} min geleerd</span></div></div><div class="language-progress-ring" style="--language-progress:${masteredPercent*3.6}deg"><div><b>${learned.length}</b><small>onthouden</small></div></div></section><section class="language-progress-stats"><article><small>LEERITEMS ONTHOUDEN</small><b>${learned.length}</b><span>3 keer correct teruggehaald</span></article><article><small>OOIT GEOEFEND</small><b>${practiced.length}</b><span>van ${pool.length} leeritems in je woordenlijst</span></article><article><small>KLAAR VOOR HERHALING</small><b>${due.length}</b><span>Komt terug op het juiste moment</span></article><article><small>LEERACTIVITEITEN</small><b>${Number(state.languageActivities)||0}</b><span>Voltooide sessies</span></article></section><div class="language-progress-grid"><article class="language-panel"><div class="section-heading compact"><div><div class="eyebrow">JE LEERACTIVITEIT</div><h2>Blijf in beweging</h2></div><span class="filter-pill">Afgelopen sessies</span></div><div class="language-activity-chart">${monthBars}</div><div class="language-chart-labels"><span>eerste sessie</span><span>nu</span></div><p>Elke voltooide sessie bouwt verder aan je persoonlijke leerhistorie.</p></article><article class="language-panel"><div class="eyebrow">JOUW VOLGENDE STAP</div><h2>${learned.length?`${due.length} leeritems opnieuw ophalen`:"Begin met je eerste leeritems"}</h2><p>${learned.length?"Korte herhaalmomenten helpen woorden langer in je actieve geheugen te houden.":"Kies een missie en oefen in context. Je start op niveau nul; er is niets dat je eerst moet weten."}</p><button class="text-link" data-action="${learned.length?"start-language-review":"start-language-module"}" data-mode="listen" data-module="first-steps">${learned.length?"Open herhaling →":"Open eerste missie →"}</button></article></div><section class="language-words-progress"><div class="section-heading"><div><div class="eyebrow">LEERITEMS DIE JE AL HEBT GEBRUIKT</div><h2>Je persoonlijke woordenschat</h2></div><span class="filter-pill">${pool.length} leeritems</span></div>${pool.length?`<div class="language-progress-word-grid">${pool.map((phrase)=>{const record=phraseProgress(phrase);return `<article><span class="language-word-state ${phraseIsLearned(phrase)?"known":record.attempts?"learning":"new"}">${phraseIsLearned(phrase)?"✓":record.attempts?"↻":"·"}</span><div><b>${esc(phrase.target)}</b><small>${esc(phrase.nl)}</small></div><span>${phraseIsLearned(phrase)?"Onthouden":record.attempts?`${record.correct||0} keer goed`:"Nieuw"}</span></article>`}).join("")}</div>`:'<div class="language-empty">Je woordenlijst is nog leeg. Kies een taal en voeg woorden toe die voor jou belangrijk zijn.</div>'}</section>`;
+}
+function library() {
+  const language=languageByCode();
+  const pool=languagePhrasePool();
+  const canSpeak = "speechSynthesis" in window && Boolean(languageSpeechLocale());
+  return `${heading("JOUW PERSOONLIJKE WOORDENBOEK","Woordenboek",`Alle woorden en zinnen voor ${esc(language?.name||"je taal")} op één plek. Voeg iets nieuws toe of oefen wat je al hebt verzameld.`, '<button class="button button-primary" data-view="course">＋ Woorden toevoegen</button>')}<div class="language-dictionary-toolbar"><label class="inline-search"><span>⌕</span><input id="language-word-filter" placeholder="Zoek in jouw woordenlijst..." /></label><span>${pool.length} ${pool.length===1?"leeritem":"leeritems"} · ${learnedPhraseCount()} onthouden</span></div><div class="language-dictionary-list">${pool.map((phrase)=>{const record=phraseProgress(phrase);return `<article class="language-dictionary-item"><span class="language-dictionary-audio">${canSpeak?`<button data-action="speak-dictionary-phrase" data-id="${esc(phrase.id)}" aria-label="Luister naar ${esc(phrase.target)}">♫</button>`:'<span aria-label="Geen browserstem beschikbaar">—</span>'}</span><div class="language-dictionary-copy"><b>${esc(phrase.target)}</b><span>${esc(phrase.nl)}</span><small>${esc(phrase.sound||language?.nativeName||"")}</small></div><div class="language-dictionary-status"><i class="${phraseIsLearned(phrase)?"known":record.attempts?"learning":"new"}"></i>${phraseIsLearned(phrase)?"Onthouden":record.attempts?"Aan het leren":"Nieuw"}</div><button class="text-link" data-action="practice-one-phrase" data-id="${esc(phrase.id)}">Oefen →</button></article>`}).join("")||'<div class="language-empty">Je woordenlijst is nog leeg. Voeg je eerste eigen woorden toe vanuit je leerpad.</div>'}</div>`;
+}
 function courseCard(id, category, title, desc, progress, lesson, color, glyph) {
   const curriculum = courseCurricula[id] || [];
   const completed = curriculum.filter((lessonId) => state.completedLessons.includes(lessonId)).length;
@@ -466,7 +846,7 @@ function courseCard(id, category, title, desc, progress, lesson, color, glyph) {
   lesson = curriculum.length ? `${completed} of ${curriculum.length} lessons complete` : "Content coming soon";
   return `<article class="course-card ${color}"><div class="course-card-top"><span class="course-glyph">${glyph}</span><span class="course-category">${category}</span><button class="bookmark-button" data-action="bookmark" data-id="${id}" aria-label="Save topic">♡</button></div><h3>${title}</h3><p>${desc}</p><div class="course-meta"><span>${lesson}</span><b>${progress}%</b></div><div class="progress-bar"><i style="width:${progress}%"></i></div><button class="course-continue" data-action="learn" data-id="${id}">${progress===100 ? "Review course" : progress ? "Continue course" : curriculum.length ? "Start course" : "See availability"} <span>→</span></button></article>`;
 }
-function explore() {
+function legacyExplore() {
   const filter = exploreFilter.trim().toLowerCase();
   const list = categories.map((category) => {
     const categoryMatches = searchMatches(category.name, filter);
@@ -507,7 +887,7 @@ function paths() {
   ];
   return `${heading("A PATH THROUGH THE UNIVERSE", "Learning paths", "Choose a subject and follow its available lessons from the foundations upward.", '<button class="button button-secondary" data-action="personalize">✳ Build a personal path</button>')}<div class="path-feature"><div><span class="eyebrow">START LEARNING NOW</span><h2>One clear idea at a time.</h2><p>Every available lesson includes objectives, an explanation, a worked example, a knowledge check, and a source for further reading.</p><button class="text-button" data-action="learn" data-id="programming">Start a first lesson <span>→</span></button></div><div class="path-feature-art"><span>✳</span><i></i><b></b></div></div><div class="section-heading path-heading"><div><div class="eyebrow">AUTHORED STARTER LESSONS</div><h2>Available to study</h2></div><span class="filter-pill">${availablePaths.length} subjects</span></div><div class="paths-grid">${availablePaths.map(([num,title,cat,desc,id,color,glyph]) => {const progress=topicProgress(id),count=(courseCurricula[id]||[]).length,done=progress===100;return `<article class="path-card ${color}"><div class="path-card-top"><span class="path-number">${num}</span><span class="path-glyph">${glyph}</span><span class="path-category">${cat}</span></div><h3>${title}</h3><p>${desc}</p><div class="path-details"><span>▤ ${count} ${count===1?"lesson":"lessons"}</span><span>◷ About ${count*10} min</span></div><div class="path-progress-row"><div class="progress-bar"><i style="width:${progress}%"></i></div><span>${done?"Complete":progress?`${progress}% complete`:"Not started"}</span></div><button class="course-continue" data-action="learn" data-id="${id}">${done?"Review course":progress?"Continue learning":"Start learning"} <span>→</span></button></article>`}).join("")}</div><p class="content-note">These are the lessons currently written and sourced in this preview. The broader subject catalogue is a roadmap, not a claim that every subject is already taught.</p>`;
 }
-function skills() {
+function legacySkills() {
   const visibleTopics = topics.filter((topic) => topicProgress(topic.id) > 0);
   const knownCountries = masteredFlagCount();
   const learnedCount = visibleTopics.length;
@@ -523,19 +903,19 @@ function skills() {
   const countryMemory = knownCountries ? `<section class="memory-countries"><div class="eyebrow">GEOGRAPHY · ${knownCountries} COUNTRIES LEARNED</div><div>${countryFlags.filter(({code})=>Number(countryRecord(code).correct)>=3).map((country)=>`<span title="${esc(country.name)}">${country.flag}</span>`).join("")}</div><button class="text-link" data-action="open-course" data-id="europe-countries">Continue Europe flags →</button></section>` : "";
   return `${heading("YOUR PERSONAL KNOWLEDGE", "My knowledge", "A living map of what you have actually learned. New explorers begin with an empty map.", '<button class="button button-secondary" data-view="explore">＋ Choose a subject</button>')}<section class="memory-overview"><div class="memory-overview-copy"><div class="eyebrow">YOUR KNOWLEDGE UNIVERSE</div><h2>${learnedCount||knownCountries?"Your knowledge is taking shape.":"Every expert starts somewhere."}</h2><p>${learnedCount||knownCountries?"Completed lessons and learned countries appear here as evidence of what you know.":"Choose a topic, practice it, and watch your personal memory map grow."}</p><div class="memory-overview-stats"><span><b>${learnedCount}</b> subjects explored</span><span><b>${state.completedLessons.length}</b> lessons complete</span><span><b>${knownCountries}</b> countries learned</span></div></div><div class="memory-brain-wrap"><svg class="memory-brain" viewBox="0 0 280 205" role="img" aria-label="Your personal knowledge map, with learned subjects shown as lit nodes"><path class="brain-outline" d="M136 22c-16-16-49-12-58 7-22-9-44 8-41 30-22 8-29 34-15 51-14 17-5 43 14 49 1 24 24 38 46 27 15 15 39 13 52-2 17 13 41 8 50-8 22 5 41-13 36-35 19-14 16-43-4-52 7-23-9-44-31-45-8-22-33-29-49-13Z"/><path class="brain-fold" d="M138 25c-8 21-4 42 5 54-14 12-10 30 1 39-9 13-9 37 0 63M77 36c13 10 16 24 10 37-15 7-17 23-8 34-12 12-10 27 1 37M195 38c-12 12-10 26 0 35 13 10 12 23 0 31 16 13 14 29 3 39M111 62c10-4 19 2 22 13M89 116c11-8 23-5 29 6M174 80c-12-5-21 1-25 12M181 131c-11-8-24-4-29 7"/><g class="memory-brain-nodes">${brainNodes}</g></svg><span class="brain-legend"><i></i> learned knowledge</span></div></section>${countryMemory}<section class="memory-subjects"><div class="section-heading skill-list-heading"><div><div class="eyebrow">YOUR SUBJECTS</div><h2>${learnedCount?"Learning record":"Nothing learned yet"}</h2></div>${learnedCount?`<span class="filter-pill">${learnedCount} subjects</span>`:""}</div><div class="skills-list">${learnedList||`<div class="memory-empty"><span>◎</span><h3>Your map begins at zero.</h3><p>Lessons and countries appear here after you complete real recall practice. Browsing a topic will never pretend you already know it.</p><button class="button button-primary" data-view="explore">Browse the subject database →</button></div>`}</div></section><p class="content-note">Lesson progress tracks completion of the available starter course; it is not a claim of expert-level mastery. European country mastery requires three correct flag recalls.</p>`;
 }
-function practice() {
+function legacyPractice() {
   const completedLessons = state.completedLessons.filter((id) => lessons[id]);
   const reviewCards = completedLessons.length
     ? completedLessons.map((id) => `<button class="available-lesson" data-action="review" data-id="${id}"><span class="legend-dot ${topics.find(t=>t.id===id)?.color || "blue"}"></span><span><b>${esc(lessons[id].title)}</b><small>${esc(topics.find(t=>t.id===id)?.name || "")} · Active recall</small></span><span>→</span></button>`).join("")
     : `<p class="review-empty">Complete a lesson first; it will appear here for an active-recall review.</p>`;
   return `${heading("ACTIVE RECALL · PRACTICE", "Practice center", "Answer a question from memory, check the explanation, and revisit lessons you’ve completed.", '<button class="button button-secondary" data-view="paths">Find a lesson <span>→</span></button>')}<div class="practice-top-grid"><article class="practice-feature"><div class="practice-feature-top"><span class="eyebrow">DAILY CURIOSITY PROMPT</span><span class="challenge-xp">✦ +15 XP</span></div><span class="challenge-icon">✳</span><h2>Make a connection.</h2><p>What do a musical scale and a mathematical pattern have in common?</p>${quizDone ? `<div class="answer-feedback"><span>✳</span><div><b>That’s a thoughtful connection.</b><p>Both use relationships between intervals. In music, ratios shape harmony; in mathematics, patterns reveal structure. Curiosity earns the first 15 XP.</p></div></div><button class="button button-secondary" data-action="reset-quiz">Try another challenge</button>` : `<div class="answer-input-row"><input id="challenge-answer" placeholder="Write what comes to mind..." /><button class="button button-primary" data-action="submit-challenge">Check answer <span>→</span></button></div><small class="practice-note">There’s more than one way to make a connection. Think it through in your own words.</small>`}</article><article class="practice-due"><div class="eyebrow">YOUR COMPLETED LESSONS</div><h3>Practice recalling</h3><p>Choose a completed lesson to answer its knowledge check again, without XP for simply repeating it.</p><div class="due-topics">${reviewCards}</div></article></div><div class="section-heading"><div><div class="eyebrow">HOW LEARNING WORKS HERE</div><h2>Understand, then retrieve</h2></div></div><div class="practice-types">${[["▤","Learn","Read an explanation with examples.","Lesson","blue"],["∑","Recall","Answer before looking at the explanation.","Knowledge check","purple"],["⌁","Review","Return to a completed lesson.","No repeat XP","teal"],["✧","Reflect","Save a useful idea in your library.","Personal note","orange"]].map(([i,t,d,m,c])=>`<button class="practice-type ${c}" data-action="${t==="Reflect"?"new-note":t==="Learn"?"learn":"review"}" ${t==="Learn"?'data-id="programming"':t==="Review"?'data-id="'+(completedLessons[0]||"")+'"':""}><span class="practice-type-icon">${i}</span><b>${t}</b><p>${d}</p><span class="practice-type-meta">${m} <i>→</i></span></button>`).join("")}</div>`;
 }
-function library() {
+function legacyLibrary() {
   const noteList = state.notes.map((note, i) => `<article class="note-card"><span class="note-icon">▤</span><div><b>${esc(note.title)}</b><p>${esc(note.body)}</p><small>PERSONAL NOTE · JUST NOW</small></div><button data-action="delete-note" data-index="${i}" aria-label="Delete note">×</button></article>`).join("");
   const collection = noteList || `<div class="memory-empty"><span>▤</span><h3>Your library starts empty.</h3><p>Save a note from a lesson or capture an idea of your own. Only your saved items appear here.</p><button class="button button-primary" data-action="new-note">＋ Create your first note</button></div>`;
   return `${heading("YOUR PERSONAL KNOWLEDGE BASE", "Library", "Collect ideas worth keeping. Connect your own notes to the wider universe.", '<button class="button button-primary" data-action="new-note">＋ New note</button>')}<div class="library-toolbar"><label class="inline-search"><span>⌕</span><input id="library-filter" placeholder="Search your library..." /></label><div class="library-tabs"><button class="active">All items <span>${state.notes.length}</span></button><button>Notes <span>${state.notes.length}</span></button><button>Bookmarks</button><button>Flashcards</button></div></div><div class="library-content"><section><div class="section-heading compact"><div><div class="eyebrow">RECENTLY SAVED</div><h2>Your collection</h2></div><button class="filter-pill">Recently added⌄</button></div><div id="note-list">${collection}</div></section><aside class="library-aside"><div class="panel aside-panel"><div class="eyebrow">YOUR KNOWLEDGE, CONNECTED</div><h3>Ideas grow together.</h3><p>As your library grows, see how notes link to topics and to each other.</p><button class="text-link" data-view="graph">Explore your graph →</button><div class="mini-graph">⌁ <span>○</span> · · <b>◎</b> · <i>○</i></div></div></aside></div>`;
 }
-function tutor() {
+function legacyTutor() {
   return `${heading("A LEARNING COMPANION", "AI tutor <span class='beta-inline'>BETA</span>", "Ask questions, get unstuck, and explore ideas at your own pace.", "")}<div class="tutor-layout"><section class="tutor-chat"><div class="tutor-chat-head"><span class="tutor-avatar">✳</span><div><b>OMNIA learning companion</b><small><i></i> Ready to explore with you</small></div><button class="subtle-icon">···</button></div><div class="tutor-messages" id="tutor-messages"><div class="message tutor-message"><span class="tutor-avatar small">✳</span><div><small>OMNIA COMPANION</small><p>Hi Alex. What are you curious about today? I can help unpack a concept, ask questions to test your understanding, or help you find a good next step.</p><span class="message-note">This preview uses sample responses. Connect an AI provider to enable personalized tutoring.</span></div></div></div><div class="prompt-suggestions"><span>TRY ASKING</span><button data-prompt="Explain spaced repetition simply">Explain this simply</button><button data-prompt="Quiz me on programming basics">Quiz me</button><button data-prompt="How is biology connected to psychology?">Find a connection</button></div><form class="tutor-input" id="tutor-form"><input id="tutor-prompt" placeholder="Ask anything you’re learning..." autocomplete="off" /><button aria-label="Send message">↑</button></form><div class="tutor-disclaimer">AI responses can be inaccurate. Verify important information with trusted sources.</div></section><aside class="tutor-aside"><div class="eyebrow">TEACHING MODE</div><h3>How should we learn?</h3><div class="mode-list">${[["✳","Explain","Clear, level-aware explanations"],["？","Socratic","Questions that guide your thinking"],["◉","Quiz","Recall what you already know"],["⌁","Practice","Learn by doing"],["↻","Revision","Revisit ideas at the right time"]].map(([i,n,d],idx)=>`<button class="mode-button ${idx===0?"active":""}" data-mode="${n}"><span>${i}</span><div><b>${n}</b><small>${d}</small></div><span class="mode-check">${idx===0?"✓":""}</span></button>`).join("")}</div><div class="source-note"><span>◇</span><p><b>Grounded in curiosity.</b><br/>Answers should cite reliable sources. No sources are connected in this preview.</p></div></aside></div>`;
 }
 function achievements() {
@@ -552,13 +932,28 @@ function achievements() {
   return `${heading("MILESTONES ON YOUR JOURNEY", "Achievements", "Milestones unlock only after the learning or recall they represent.", `<span class="achievement-total">✧ <b>${unlocked}</b> of ${awards.length} unlocked</span>`)}<div class="achievement-hero"><span>✧</span><div><div class="eyebrow">YOUR JOURNEY SO FAR</div><h2>Progress worth celebrating.</h2><p>Every milestone reflects time spent understanding, practicing, and connecting ideas.</p></div><div class="achievement-progress"><b>${unlocked}<span>/${awards.length}</span></b><div class="progress-bar"><i style="width:${Math.round(unlocked/awards.length*100)}%"></i></div><small>ACHIEVEMENTS UNLOCKED</small></div></div><div class="section-heading"><div><div class="eyebrow">KEEP EXPLORING</div><h2>Your milestones</h2></div></div><div class="awards-grid">${awards.map(([icon,name,desc,value,target])=>{const earned=value>=target;const progress=Math.min(100,Math.round(value/target*100));return `<article class="award-card ${earned?"earned":""}"><span class="award-icon">${icon}</span><span class="award-status">${earned?"UNLOCKED":`${Math.min(value,target)} / ${target}`}</span><h3>${name}</h3><p>${desc}</p>${!earned?`<div class="award-progress"><i style="width:${progress}%"></i></div>`:""}</article>`}).join("")}</div><p class="content-note">Achievements encourage consistency — they are not a measure of your worth or expertise.</p>`;
 }
 function profile() {
-  return `${heading("YOUR OMNIA ACCOUNT", "Profile & settings", "Shape your learning space around the way you want to grow.", '<button class="button button-secondary" data-action="save-profile">Save changes</button>')}<div class="profile-layout"><aside class="profile-nav"><button class="active">Personal profile</button><button data-action="settings">Learning preferences</button><button data-action="settings">Privacy & visibility</button><button data-action="settings">Notifications</button><button data-action="settings">Data & storage</button></aside><section class="profile-form"><div class="profile-card-head"><span class="avatar large">A</span><div><b>Alex Morgan</b><small>Explorer since December 2026</small></div><button class="button button-secondary">Change photo</button></div><label class="form-label">Display name<input value="Alex Morgan" id="profile-name" /></label><label class="form-label">A little about you<textarea placeholder="What are you curious about?">Curious about how things work — from code to cognition.</textarea></label><div class="form-two"><label class="form-label">Daily learning goal<select id="goal-time"><option value="15">15 minutes</option><option value="30" selected>30 minutes</option><option value="45">45 minutes</option><option value="60">1 hour</option></select></label><label class="form-label">Profile visibility<select><option>Private — just for me</option><option>Public</option></select></label></div><div class="settings-toggle"><div><b>Learning reminders</b><small>Gentle nudges for your daily goal and reviews.</small></div><button class="toggle active" aria-label="Toggle reminders"><i></i></button></div><div class="settings-toggle"><div><b>Show learning activity</b><small>Display your recent activity on your profile.</small></div><button class="toggle" aria-label="Toggle activity"><i></i></button></div><p class="content-note">Your progress is currently saved only in this browser. Sign-in and cloud sync are not configured in this preview.</p></section></div>`;
+  const language = languageByCode();
+  const activities = Number(state.languageActivities)||0;
+  return `${heading("JOUW OMNIA-ACCOUNT", "Profiel & instellingen", "Je taalvoortgang blijft privé en wordt op dit apparaat bewaard.", '<button class="button button-secondary" data-action="save-profile">Doel opslaan</button>')}<div class="profile-layout"><aside class="profile-nav"><button class="active">Mijn taalprofiel</button><button data-view="course">Leerinstellingen</button><button data-view="skills">Mijn voortgang</button><button data-view="library">Woordenboek</button></aside><section class="profile-form"><div class="profile-card-head"><span class="avatar large">T</span><div><b>Taalreiziger</b><small>Persoonlijk leerprofiel · alleen op dit apparaat</small></div></div><div class="form-two"><label class="form-label">Ik leer nu<select disabled><option>${esc(language?.name||"Geen taal gekozen")}</option></select></label><label class="form-label">Dagelijks leerdoel<select id="goal-time"><option value="15" ${Number(state.goalMinutes)===15?"selected":""}>15 minuten</option><option value="30" ${Number(state.goalMinutes)===30?"selected":""}>30 minuten</option><option value="45" ${Number(state.goalMinutes)===45?"selected":""}>45 minuten</option><option value="60" ${Number(state.goalMinutes)===60?"selected":""}>60 minuten</option></select></label></div><div class="settings-toggle"><div><b>Je voortgang</b><small>${Number(state.languageXP)||0} XP · ${activities} ${activities===1?"leersessie":"leersessies"} · ${Number(state.studyMinutes)||0} minuten geleerd</small></div><button class="button button-secondary" data-view="skills">Bekijk voortgang</button></div><p class="content-note">Aanmelden, synchroniseren tussen apparaten en meldingen zijn nog niet beschikbaar. Je kunt je huidige taal aanpassen via Talen en je niveau via Mijn leerpad.</p></section></div>`;
+}
+function tutor() {
+  const language=languageByCode();
+  const content=currentLanguageContent();
+  return `${heading("TAAL IN DE PRAKTIJK","Oefen echte situaties",`Geen losse grammaticaregels: oefen wat je wilt kunnen zeggen in ${esc(language?.name||"je nieuwe taal")}.`, '<button class="button button-secondary" data-view="course">← Mijn leerpad</button>')}<section class="language-roleplay-hero"><div class="roleplay-scene"><span>☕</span><i></i><b></b></div><div><span class="eyebrow">KLEINE ROLLENSPELLEN</span><h2>Jij bent aan zet.</h2><p>Je krijgt een situatie, hoort of leest een hint en maakt zelf de volgende zin. Begin veilig met meerkeuze; oefen daarna zonder hulp.</p></div></section><div class="language-roleplay-grid">${content?`<button class="language-roleplay-card cafe" data-action="start-language-module" data-module="at-the-cafe" data-mode="choice"><span>☕</span><small>4 ZINNEN · BEGINNER</small><b>Bestel iets in een café</b><p>Begroet, bestel beleefd en vraag om de rekening.</p><i>Start rollenspel →</i></button><button class="language-roleplay-card meet" data-action="start-language-module" data-module="first-steps" data-mode="listen"><span>✳</span><small>4 ZINNEN · BEGINNER</small><b>Ontmoet iemand nieuws</b><p>Begroet elkaar, stel jezelf voor en maak een praatje.</p><i>Start rollenspel →</i></button><button class="language-roleplay-card travel" data-action="start-language-module" data-module="find-your-way" data-mode="build"><span>⌖</span><small>4 ZINNEN · BEGINNER</small><b>Vind je weg in de stad</b><p>Vraag om hulp en bouw zelf een bruikbare zin.</p><i>Start rollenspel →</i></button>`:`<div class="language-empty">Voeg eerst zinnen toe aan je eigen leerpad. Daarna kun je ze oefenen in rollenspellen met luisteren, zinnen bouwen en spreken.</div>`}</div><section class="language-coach-note"><span>◎</span><div><b>Een veilige oefenruimte</b><p>Dit zijn interactieve rollenspellen met zorgvuldig samengestelde voorbeeldzinnen, geen live AI-gesprek. De oefenvormen passen zich wel aan de woorden in jouw leerpad aan.</p></div></section>`;
 }
 function render() {
-  const views = { dashboard, explore, graph: graphView, paths, skills, practice, library, tutor, achievements, profile, course: coursePage, lesson: lessonPage, flags: flagsPage };
+  if (state.targetLanguage === "es") {
+    const levels = spanishCurriculumLevels();
+    const currentIndex = levels.findIndex((level)=>level.id===state.languageLevel);
+    const unlockedIndex = highestUnlockedLanguageLevel();
+    if (currentIndex < 0 || currentIndex > unlockedIndex) {
+      state.languageLevel = levels[unlockedIndex]?.id || "A0";
+      save();
+    }
+  }
+  const views = { dashboard, explore: languageCatalog, graph: graphView, paths: coursePage, skills, practice, library, tutor, achievements, profile, course: coursePage, placement: placementPage, lesson: languageSessionPage, flags: flagsPage };
   page.innerHTML = (views[currentView] || dashboard)();
   if (currentView === "graph") { drawGraph(); setupGraph(); }
-  if (currentView === "flags" && flagsMode === "globe") { drawGlobe(); setupGlobe(); }
 }
 function drawGraph(filter = "") {
   const svgGroup = document.querySelector("#graph-viewport"); if (!svgGroup) return;
@@ -795,21 +1190,54 @@ function closeSearch() {const overlay=document.querySelector("#search-overlay");
 function searchResults(q) {
   const result=document.querySelector("#search-results");
   const query = q.trim().toLowerCase();
-  const found = [];
-  for (const topic of topics) {
-    if (searchMatches(`${topic.name} ${topic.group} ${topic.desc}`, query)) found.push({name:topic.name,category:topic.group});
-  }
-  for (const item of catalogItems) {
-    if (searchMatches(`${item.name} ${item.category}`, query) && !found.some((resultItem)=>resultItem.name.toLowerCase()===item.name.toLowerCase())) found.push(item);
-  }
-  const matches = found.slice(0,7);
-  result.innerHTML=`<div class="search-section-label">${query?"SUBJECT DATABASE":"SUGGESTED FOR YOU"}</div>${matches.map((item,i)=>`<button class="search-result ${i===searchIndex?"highlighted":""}" data-catalog-topic="${esc(item.name)}"><span class="result-icon blue">${esc(item.name.slice(0,1))}</span><span><b>${esc(item.name)}</b><small>${esc(item.category)} · Subject</small></span><kbd>↵</kbd></button>`).join("")||'<p class="search-empty">No subjects found. Try a broader search.</p>'}<div class="search-section-label search-foot-label">POPULAR SEARCHES</div><div class="popular-searches"><button data-search-query="learning">Learning how to learn</button><button data-search-query="memory">Memory</button><button data-search-query="country flags">Country flags</button></div>`;
+  const matches=[...(window.OMNIA_LANGUAGES||[]),...state.customLanguages].filter((language)=>`${language.name} ${language.nativeName} ${language.code}`.toLowerCase().includes(query)).slice(0,7);
+  result.innerHTML=`<div class="search-section-label">${query?"TALEN":"POPULAIRE TALEN"}</div>${matches.map((language,index)=>`<button class="search-result ${index===searchIndex?"highlighted":""}" data-language-code="${language.code}"><span class="result-icon blue">${language.code.toUpperCase()}</span><span><b>${esc(language.name)}</b><small>${esc(language.nativeName)} · ${language.code}</small></span><kbd>↵</kbd></button>`).join("")||'<p class="search-empty">Geen taal gevonden. Probeer een andere naam of de ISO-taalcode.</p>'}<div class="search-section-label search-foot-label">SNEL STARTEN</div><div class="popular-searches"><button data-language-code="es">Spaans</button><button data-language-code="fr">Frans</button><button data-language-code="ja">Japans</button></div>`;
 }
 document.addEventListener("click", e => {
   const view=e.target.closest("[data-view]"); if(view){e.preventDefault();setView(view.dataset.view);return;}
+  const languageChoice=e.target.closest("[data-language-code]");if(languageChoice){state.targetLanguage=languageChoice.dataset.languageCode;state.languageTodayDate=localDateKey();languageFilter="";save();closeSearch();setView("course");return;}
   const action=e.target.closest("[data-action]");
   if(action){
     const type=action.dataset.action;
+    if(type==="start-language-placement"){if(currentView==="placement"&&!placementSession)beginLanguagePlacement();else startLanguagePlacement();return;}
+    if(type==="cancel-language-placement"){placementSession=null;setView("course");return;}
+    if(type==="answer-language-placement"){if(placementSession){placementSession.answers[placementSession.index]=Number(action.dataset.answer);render();}return;}
+    if(type==="next-language-placement"){
+      if(!placementSession||placementSession.answers[placementSession.index]===undefined)return;
+      if(placementSession.index===placementSession.questions.length-1){finishLanguagePlacement();return;}
+      placementSession.index++;render();return;
+    }
+    if(type==="set-language-mode"){state.languageMode=action.dataset.mode;save();render();return;}
+    if(type==="select-language-level"){
+      const levels=spanishCurriculumLevels();
+      const index=levels.findIndex((level)=>level.id===action.dataset.level);
+      if(index<0||index>highestUnlockedLanguageLevel())return;
+      state.languageLevel=levels[index].id;save();render();return;
+    }
+    if(type==="start-language-session"){beginLanguageSession(action.dataset.mode||state.languageMode);return;}
+    if(type==="start-language-review"){beginLanguageSession(action.dataset.mode||"cards",{review:true});return;}
+    if(type==="start-language-module"){beginLanguageSession(action.dataset.mode||state.languageMode,{module:action.dataset.module});return;}
+    if(type==="finish-language-session"){finishLanguageSession();return;}
+    if(type==="exit-language-session"){languageSession=null;setView("course");return;}
+    if(type==="reveal-language-answer"){languageSession.answered=true;render();return;}
+    if(type==="rate-language-card"){const phrase=languageSession.items[languageSession.index];const previousUnlocked=state.targetLanguage==="es"?highestUnlockedLanguageLevel():0;const known=action.dataset.known==="true";updatePhraseProgress(phrase,known,"cards");if(state.targetLanguage==="es")unlockLanguageLevelIfReady(previousUnlocked);languageSession.correct+=known?1:0;languageSession.index++;languageSession.answered=false;sentenceBuild=[];sentenceTiles=[];save();render();return;}
+    if(type==="answer-language-choice"){languageSession.chosen=action.dataset.answer;answerLanguageQuestion(languageSession.items[languageSession.index],action.dataset.correct==="true");return;}
+    if(type==="check-language-build"){const phrase=languageSession.items[languageSession.index];const words=phrase.target.trim().split(/\s+/);answerLanguageQuestion(phrase,normalizeLanguageAnswer(sentenceBuild.map((index)=>words[index]).join(" "))===normalizeLanguageAnswer(phrase.target));return;}
+    if(type==="select-language-tile"){const index=Number(action.dataset.tile);if(Number.isInteger(index)&&!sentenceBuild.includes(index)){sentenceBuild.push(index);render();}return;}
+    if(type==="remove-language-tile"){sentenceBuild=sentenceBuild.filter((index)=>index!==Number(action.dataset.tile));render();return;}
+    if(type==="next-language-phrase"){languageSession.index++;languageSession.answered=false;languageSession.feedback=null;languageSession.chosen=null;sentenceBuild=[];sentenceTiles=[];render();return;}
+    if(type==="speak-language-phrase"){const phrase=languageSession?.items[languageSession.index];if(phrase)speakPhrase(phrase);return;}
+    if(type==="speak-dictionary-phrase"){const phrase=languagePhrasePool().find((item)=>item.id===action.dataset.id);if(phrase)speakPhrase(phrase);return;}
+    if(type==="practice-one-phrase"){const phrase=languagePhrasePool().find((item)=>item.id===action.dataset.id);if(phrase)beginLanguageSession("cards",{items:[phrase]});return;}
+    if(type==="record-language-pronunciation"){
+      const Recognition=window.SpeechRecognition||window.webkitSpeechRecognition;
+      const locale=languageSpeechLocale();
+      if(!Recognition||!locale){toast("Spraakherkenning is voor deze taal niet beschikbaar. Gebruik de luister- of typ-oefening.");return;}
+      const recognition=new Recognition();recognition.lang=locale;recognition.interimResults=false;recognition.maxAlternatives=1;
+      recognition.onresult=(event)=>answerLanguageQuestion(languageSession.items[languageSession.index],normalizeLanguageAnswer(event.results[0][0].transcript)===normalizeLanguageAnswer(languageSession.items[languageSession.index].target));
+      recognition.onerror=()=>toast("Ik kon je stem niet verstaan. Probeer het nog eens of typ je antwoord.");
+      recognition.start();return;
+    }
     if(type==="continue"){openCourse("programming");}
     if(type==="review"){const id=action.dataset.id;if(id&&state.completedLessons.includes(id))openLesson(id,"",true);else setView("paths");}
     if(type==="challenge"){setView("practice");}
@@ -854,7 +1282,7 @@ document.addEventListener("click", e => {
     if(type==="personalize"){toast("Personalized paths will be available when your learning profile is connected.");}
     if(type==="new-note"){const title=prompt("Give your note a title:");if(title?.trim()){const body=prompt("Capture the idea:");if(body?.trim()){state.notes.unshift({title:title.trim(),body:body.trim()});save();render();toast("Note saved to your library.");}}}
     if(type==="delete-note"){state.notes.splice(Number(action.dataset.index),1);save();render();toast("Note removed.");}
-    if(type==="save-profile"){const goal=Number(document.querySelector("#goal-time")?.value||30);state.goalMinutes=goal;save();toast("Your learning preferences have been saved.");}
+    if(type==="save-profile"){const goal=Number(document.querySelector("#goal-time")?.value||15);state.goalMinutes=goal;save();toast("Je dagelijkse leerdoel is opgeslagen.");}
     if(type==="settings"){toast("These settings will be available with account setup.");}
   }
   const answer=e.target.closest("[data-answer]");if(answer){lessonAnswer=Number(answer.dataset.answer);lessonFeedback=null;render();return;}
@@ -869,14 +1297,57 @@ document.addEventListener("click", e => {
   const modeButton=e.target.closest(".mode-button[data-mode]");if(modeButton){document.querySelectorAll(".mode-button").forEach(x=>{x.classList.remove("active");x.querySelector(".mode-check").textContent=""});modeButton.classList.add("active");modeButton.querySelector(".mode-check").textContent="✓";toast(`${modeButton.dataset.mode} mode selected.`);}
   if(e.target.closest(".inspector-close")){selectedTopic=null;document.querySelector("#graph-inspector").innerHTML=topicInspector(null);drawGraph();}
 });
-document.querySelector("#page-content").addEventListener("input",e=>{if(e.target.id==="explore-filter"){exploreFilter=e.target.value;const pos=e.target.selectionStart;render();const input=document.querySelector("#explore-filter");input.focus();input.setSelectionRange(pos,pos);}if(e.target.id==="global-search"){searchIndex=0;searchResults(e.target.value);}});
+document.querySelector("#page-content").addEventListener("input",e=>{
+  if(e.target.id==="language-filter"){languageFilter=e.target.value;const position=e.target.selectionStart;render();const input=document.querySelector("#language-filter");input.focus();input.setSelectionRange(position,position);}
+  if(e.target.id==="language-word-filter"){const query=e.target.value.toLocaleLowerCase();document.querySelectorAll(".language-dictionary-item").forEach((item)=>item.hidden=!item.textContent.toLocaleLowerCase().includes(query));}
+  if(e.target.id==="explore-filter"){exploreFilter=e.target.value;const pos=e.target.selectionStart;render();const input=document.querySelector("#explore-filter");input.focus();input.setSelectionRange(pos,pos);}
+  if(e.target.id==="global-search"){searchIndex=0;searchResults(e.target.value);}
+});
+document.querySelector("#page-content").addEventListener("change",e=>{
+  if(e.target.id==="language-level")state.languageLevel=e.target.value;
+  if(e.target.id==="language-goal")state.languageGoal=e.target.value;
+  if(e.target.id==="language-daily-goal")state.goalMinutes=Number(e.target.value);
+  if(["language-level","language-goal","language-daily-goal"].includes(e.target.id)){save();render();toast("Je leerdoel is opgeslagen.");}
+});
 document.querySelector("#search-trigger").addEventListener("click",openSearch);
 document.querySelector("#menu-toggle").addEventListener("click",()=>document.querySelector("#sidebar").classList.toggle("mobile-open"));
 document.querySelector("#search-overlay").addEventListener("click",e=>{if(e.target.id==="search-overlay")closeSearch();});
-document.querySelector("#global-search").addEventListener("keydown",e=>{const results=[...document.querySelectorAll("[data-catalog-topic]")];if(e.key==="Escape")closeSearch();if(e.key==="ArrowDown"&&results.length){e.preventDefault();searchIndex=(searchIndex+1)%results.length;searchResults(e.target.value);}if(e.key==="ArrowUp"&&results.length){e.preventDefault();searchIndex=(searchIndex-1+results.length)%results.length;searchResults(e.target.value);}if(e.key==="Enter")results[searchIndex]?.click();});
+document.querySelector("#global-search").addEventListener("keydown",e=>{const results=[...document.querySelectorAll("#search-results [data-language-code]")];if(e.key==="Escape")closeSearch();if(e.key==="ArrowDown"&&results.length){e.preventDefault();searchIndex=(searchIndex+1)%results.length;searchResults(e.target.value);}if(e.key==="ArrowUp"&&results.length){e.preventDefault();searchIndex=(searchIndex-1+results.length)%results.length;searchResults(e.target.value);}if(e.key==="Enter")results[searchIndex]?.click();});
 document.addEventListener("keydown",e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="k"){e.preventDefault();openSearch();}if(e.key==="Escape")closeSearch();});
-document.querySelector("#page-content").addEventListener("submit",e=>{if(!e.target.matches("#tutor-form"))return;e.preventDefault();const input=document.querySelector("#tutor-prompt"),value=input.value.trim();if(!value)return;const messages=document.querySelector("#tutor-messages");const user=document.createElement("div");user.className="message user-message";user.innerHTML=`<div><small>YOU</small><p></p></div>`;user.querySelector("p").textContent=value;messages.append(user);input.value="";const answer=document.createElement("div");answer.className="message tutor-message";const text=value.toLowerCase().includes("spaced")?"Spaced repetition means revisiting an idea at increasing intervals — just before you’re likely to forget it. Try recalling the idea first, then check what you missed.":value.toLowerCase().includes("quiz")?"Let’s start small: in programming, what is a variable used for? Try explaining it in one sentence before looking it up.":value.toLowerCase().includes("biology")||value.toLowerCase().includes("psychology")?"Biology and psychology meet in neuroscience: the brain is a biological system, and its activity underlies many aspects of thought and behavior. You could explore neurons, memory, or emotion next.":"A useful way to approach that is to break it into smaller ideas, then connect each one to something you already understand. What part feels least clear right now?";answer.innerHTML=`<span class="tutor-avatar small">✳</span><div><small>OMNIA COMPANION · SAMPLE RESPONSE</small><p></p><span class="message-note">Preview response · verify factual information with reliable sources.</span></div>`;answer.querySelector("p").textContent=text;messages.append(answer);messages.scrollTop=messages.scrollHeight;});
+document.querySelector("#page-content").addEventListener("submit",e=>{
+  if(e.target.matches("#custom-language-form")){
+    e.preventDefault();
+    const form=new FormData(e.target);
+    const name=String(form.get("name")||"").trim();
+    const nativeName=String(form.get("nativeName")||"").trim()||name;
+    if(!name){toast("Vul de naam van de taal in.");return;}
+    const existing=[...(window.OMNIA_LANGUAGES||[]),...state.customLanguages].find((language)=>language.name.toLocaleLowerCase()===name.toLocaleLowerCase()||language.nativeName.toLocaleLowerCase()===name.toLocaleLowerCase());
+    if(existing){state.targetLanguage=existing.code;languageFilter="";save();setView("course");toast(`${existing.name} staat al in je talenlijst.`);return;}
+    const slug=name.toLocaleLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"");
+    const code=`custom-${slug||Date.now()}`;
+    state.customLanguages.push({code,name,nativeName});
+    state.targetLanguage=code;languageFilter="";save();setView("course");toast(`${name} toegevoegd. Voeg nu je eerste woorden toe.`);
+    return;
+  }
+  if(e.target.matches("#language-word-form")){
+    e.preventDefault();
+    const form=new FormData(e.target);
+    const source=String(form.get("source")||"").trim(),target=String(form.get("target")||"").trim(),sound=String(form.get("sound")||"").trim();
+    if(!source||!target){toast("Vul beide vertalingen in om je woord op te slaan.");return;}
+    const id=`custom-${Date.now()}-${Math.random().toString(36).slice(2,7)}`;
+    state.languageWords.push({id,languageCode:state.targetLanguage,nl:source,target,sound});
+    save();render();toast("Toegevoegd aan je persoonlijke woordenlijst.");
+    document.querySelector("#add-language-word")?.scrollIntoView({behavior:"smooth",block:"start"});
+    return;
+  }
+  if(!e.target.matches("#language-answer-form"))return;
+  e.preventDefault();
+  const phrase=languageSession?.items[languageSession.index];
+  if(!phrase)return;
+  const input=e.target.elements.answer;
+  answerLanguageQuestion(phrase,normalizeLanguageAnswer(input.value)===normalizeLanguageAnswer(phrase.target));
+});
 document.querySelector("#page-content").addEventListener("click",e=>{if(e.target.closest(".toggle"))e.target.closest(".toggle").classList.toggle("active");});
-document.querySelector("#sidebar-streak").textContent=`${state.streak} day streak`;
-document.querySelector("#profile-level").textContent=String(Math.floor(state.xp/500)+1).padStart(2,"0");
+document.querySelector("#sidebar-streak").textContent=`${Number(state.languageStreak)||0} ${Number(state.languageStreak)===1?"dag":"dagen"} op rij`;
+document.querySelector("#profile-level").textContent=state.languageLevel;
 render();
